@@ -40,6 +40,8 @@ export interface StarMadeEncodedCubeGeometryOptions {
 
 export const STARMADE_ENCODED_CUBE_VERTEX_ATTRIBUTE = "starMadeVertex";
 export const STARMADE_ENCODED_CUBE_INTEGER_VERTEX_ATTRIBUTE = "ivert";
+/** Animation flag in the packed face word consumed by color and depth shaders. */
+export const STARMADE_ENCODED_CUBE_ANIMATION_BIT = 1 << 20;
 export const STARMADE_DEFAULT_CUBE_TEXTURE_ORIENTATION = 2;
 
 export interface StarMadeEncodedGeometryBuffers {
@@ -1438,7 +1440,7 @@ function encodeFace(options: {
     options.xyScaleManip * 256 +
     options.type * 512 +
     options.hitPoints * 131072 +
-    (options.animated ? 1048576 : 0) +
+    (options.animated ? STARMADE_ENCODED_CUBE_ANIMATION_BIT : 0) +
     options.tex * 2097152 +
     (options.onlyInBuildMode ? 8388608 : 0) +
     (options.extendedTexture ? 16777216 : 0) +

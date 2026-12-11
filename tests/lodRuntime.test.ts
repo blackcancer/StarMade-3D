@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BoxGeometry, BufferGeometry, DataTexture, Group, Mesh, MeshPhongMaterial, ShaderMaterial, SkinnedMesh, Texture, Vector3 } from "three";
+import { BoxGeometry, BufferGeometry, DataTexture, Group, Mesh, MeshPhongMaterial, type Object3D, ShaderMaterial, SkinnedMesh, Texture, Vector3 } from "three";
 import { addStarMadeLodInstances, blockDefinitionFromConfig, computeStarMadeBlockLightVolume,
-  createStarMadeLodInstance, createStarMadeLodShaderMaterial, loadStarMadeLodModel, loadStarMadeLodPrototypes,
+  createStarMadeLodInstance, createStarMadeLodShaderMaterial, createStarMadeLodOcclusionResolver, loadStarMadeLodModel, loadStarMadeLodPrototypes,
   OgreMaxLoader, parseStarMadeLodModelDefinitions, type StarMadeLodBlockInstance } from "../src";
 
 const reference = {name:"fixture", filename:"fixture", relpath:"fixture", sceneUrl:"/fixture.scene", texturePath:"/textures/"};
@@ -20,6 +20,37 @@ function prototype() {
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("LOD runtime conversion and instancing", () => {
+  it("bakes oriented per-vertex lighting and caches only opaque model triangles", () => {
+    const source = prototype();
+    const mesh = source.children[0] as Mesh<BoxGeometry, MeshPhongMaterial>;
+    const hidden = new Mesh(new BoxGeometry(), new MeshPhongMaterial({ visible: false }));
+    source.add(hidden, new Mesh(new BufferGeometry()), new Group());
+    const alpha = new MeshPhongMaterial({ alphaTest: .5 });
+    const blended = new MeshPhongMaterial({ transparent: true });
+    source.add(new Mesh(new BoxGeometry(), [mesh.material, alpha, blended, mesh.material]));
+    const defaultGroupGeometry = new BoxGeometry();
+    defaultGroupGeometry.clearGroups();
+    defaultGroupGeometry.groups.push({start: 0, count: 3});
+    source.add(new Mesh(defaultGroupGeometry, [mesh.material]));
+    source.add(new Mesh(new BoxGeometry().toNonIndexed(), mesh.material));
+    const resolve = createStarMadeLodOcclusionResolver(new Map([["fixture", source]]));
+    const original = entry("fixture",6);
+    const bounds = resolve(original)!;
+    expect(bounds).toHaveLength(29);
+    expect(resolve(original)).toBe(bounds);
+    expect(resolve(entry("absent"))).toBeUndefined();
+    for (const flags of [{ transparent: true }, { lightSource: true }, { lodCollisionPhysical: false }]) {
+      expect(resolve({ ...original, blockDefinition: { ...original.blockDefinition, ...flags } })).toBeUndefined();
+    }
+    const samples = vi.fn((_position, normal, _cell) => [0, 0, Math.abs(normal[0])] as const);
+    const instance = createStarMadeLodInstance(source, original, { ...options, surfaceLight: samples });
+    const baked = instance.children[0].children[0] as Mesh<BoxGeometry, ShaderMaterial>;
+    expect(samples).toHaveBeenCalled();
+    expect(samples.mock.calls[0][2]).toEqual([1,1,1]);
+    expect(baked.geometry.getAttribute("starMadeLodSurfaceLight").count).toBe(24);
+    expect(mesh.geometry.hasAttribute("starMadeLodSurfaceLight")).toBe(false);
+    expect(baked.material.uniforms.starMadeLodUseSurfaceLight.value).toBe(true);
+  });
   it("clones materials, positions the instance and adds required shader attributes", () => {
     const source = prototype();
     const originalMaterial = (source.children[0] as Mesh).material;
@@ -78,6 +109,16 @@ describe("LOD runtime conversion and instancing", () => {
 });
 
 describe("LOD async loading — model loader mocked, not claimed as real game I/O", () => {
+  it("joins a streamed model request when the final scene asks for the same asset", async () => {
+    const source = prototype();
+    const load = vi.spyOn(OgreMaxLoader.prototype,'load').mockResolvedValue(source);
+    const pending = new Map<string, Promise<Object3D>>();
+    const preview = loadStarMadeLodPrototypes([entry()], pending);
+    const final = loadStarMadeLodPrototypes([entry()], pending);
+    const [first, second] = await Promise.all([preview, final]);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(first.prototypes.get('fixture')).toBe(second.prototypes.get('fixture'));
+  });
   it("forwards texture path, deduplicates models and reports missing/failed models", async () => {
     const source = prototype();
     const load = vi.spyOn(OgreMaxLoader.prototype,'load').mockImplementation(async function(this: OgreMaxLoader,url: string) {

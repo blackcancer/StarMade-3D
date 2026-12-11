@@ -57,6 +57,8 @@ export interface StarMadeShadowParams {
 }
 
 export interface StarMadeCubeShaderMaterialOptions {
+  /** Resolve local light per fragment from the geometry's face-light atlas. */
+  readonly faceLightAtlas?: boolean;
   readonly textureLayers?: ReadonlyMap<number, Texture> | null;
   readonly normalTextureLayers?: ReadonlyMap<number, Texture> | null;
   readonly textureArray?: DataArrayTexture | null;
@@ -120,6 +122,8 @@ export interface StarMadeLodShaderMaterialOptions {
   readonly normalTexture?: Texture | null;
   readonly emissiveOn?: boolean;
   readonly blended?: boolean;
+  /** Cutout threshold shared by the color and shadow passes. */
+  readonly alphaTest?: number;
   readonly lightPosition?: Vector3;
   readonly viewPosition?: Vector3;
   readonly shadowParams?: StarMadeShadowParams;
@@ -148,6 +152,7 @@ export type StarMadeLodLightDiffuse = readonly [number, number, number, number];
 export interface StarMadeLodLightUniforms {
   readonly lightVec: readonly StarMadeLodLightVec[];
   readonly lightDiffuse: readonly StarMadeLodLightDiffuse[];
+  readonly axisLight?: readonly StarMadeLodLightVec[];
 }
 
 const cubeTextureArrayLayers = [0, 1, 2, 3] as const;
@@ -259,8 +264,15 @@ export function createStarMadeCubeShaderMaterial(options: StarMadeCubeShaderMate
   const fallbackTexture = createFallbackTexture();
   const fallbackCubeTexture = createFallbackTexture();
   const shadowParams = resolveStarMadeShadowParams(options, fallbackTexture);
-  const vertexShader = injectStarMadeShadowVertex(stripGlslVersion(sources.vertexSource));
-  const fragmentShader = injectStarMadeShadowFragment(stripGlslVersion(sources.fragmentSource));
+  let vertexShader = injectStarMadeShadowVertex(stripGlslVersion(sources.vertexSource));
+  let fragmentShader = injectStarMadeShadowFragment(stripGlslVersion(sources.fragmentSource));
+  if (options.faceLightAtlas) {
+    vertexShader = `in vec2 starMadeFaceLightUv;\nout vec2 starMadeFaceLightCoord;\n` + vertexShader
+      .replace(/void main\(\)\s*\{/, "$&\n\tstarMadeFaceLightCoord = starMadeFaceLightUv;");
+    fragmentShader = `uniform sampler2D starMadeFaceLightMap;\nin vec2 starMadeFaceLightCoord;\n` + fragmentShader
+      .replace("starMadeFragColor.rgb *= starMadeCubeShadowVisibility(occlusion);",
+        "starMadeFragColor.rgb *= starMadeCubeShadowVisibility(occlusion);\n\tstarMadeFragColor.rgb += mixTex.rgb * texture(starMadeFaceLightMap, starMadeFaceLightCoord).rgb;");
+  }
   const blended = options.blended ?? false;
 
   const material = new ShaderMaterial({
@@ -320,6 +332,12 @@ export function createStarMadeCubeShaderMaterial(options: StarMadeCubeShaderMate
   });
 
   material.userData.starMadeDefines = sources.defines;
+  if (options.faceLightAtlas) {
+    const black = new DataTexture(new Uint8Array(4), 1, 1, RGBAFormat);
+    black.needsUpdate = true;
+    material.uniforms.starMadeFaceLightMap = { value: black };
+    material.defaultAttributeValues.starMadeFaceLightUv = [0, 0];
+  }
   installStarMadeSunViewUpdate(material);
   if (options.sun) {
     applyStarMadeSceneSunToShaderMaterial(material, options.sun);
@@ -392,6 +410,13 @@ export function applyStarMadeLodBlockLightToShaderMaterial(
     return false;
   }
 
+  const axisUniform = material.uniforms.starMadeLodAxisLight;
+  if (axisUniform) {
+    material.uniforms.starMadeLodUseAxisLight.value = lighting.axisLight !== undefined;
+    (axisUniform.value as Vector3[]).forEach((value, index) => {
+      value.set(...(lighting.axisLight?.[index] ?? [0, 0, 0]));
+    });
+  }
   const uniformCount = Math.max(lightDiffuseUniform.length, lightVecUniform.length);
   for (let index = 0; index < uniformCount; index++) {
     const diffuseVector = lightDiffuseUniform[index] as StarMadeMutableVector4Like | undefined;
@@ -821,14 +846,19 @@ export function createStarMadeLodShaderMaterial(options: StarMadeLodShaderMateri
   });
   const fallbackTexture = createFallbackTexture();
   const shadowParams = resolveStarMadeShadowParams({ shadowParams: options.shadowParams }, fallbackTexture);
-  const vertexShader = injectStarMadeShadowVertex(stripGlslVersion(sources.vertexSource));
+  const vertexShader = `in vec3 starMadeLodSurfaceLight;
+out vec3 starMadeLodLitVertex;
+` + injectStarMadeShadowVertex(stripGlslVersion(sources.vertexSource))
+    .replace(/void main\(\)\s*\{/, "$&\n\tstarMadeLodLitVertex = starMadeLodSurfaceLight;");
   const fragmentShader = injectStarMadeLodShadowFragment(stripGlslVersion(sources.fragmentSource));
   const blended = options.blended ?? false;
+  const alphaTest = options.alphaTest ?? 0;
 
   const material = new ShaderMaterial({
     name: "StarMadeLodShaderMaterial",
     glslVersion: GLSL3,
     transparent: blended,
+    alphaTest,
     depthWrite: !blended,
     side: FrontSide,
     vertexColors: true,
@@ -861,6 +891,11 @@ export function createStarMadeLodShaderMaterial(options: StarMadeLodShaderMateri
       viewPosition: options.viewPosition ?? new Vector3(0, 0, 0)
     })
   });
+  material.uniforms.starMadeLodAlphaTest = { value: alphaTest };
+  material.uniforms.starMadeLodUseAxisLight = { value: false };
+  material.uniforms.starMadeLodAxisLight = { value: Array.from({ length: 6 }, () => new Vector3()) };
+  material.uniforms.starMadeLodUseSurfaceLight = { value: false };
+  material.defaultAttributeValues.starMadeLodSurfaceLight = [0, 0, 0];
   material.userData.starMadeDefines = sources.defines;
   installStarMadeSunViewUpdate(material);
   if (options.sun) {
@@ -1678,6 +1713,8 @@ export function setStarMadeLodShaderBlockLightSamples(
   if (!Array.isArray(lightVecUniform) || !Array.isArray(lightDiffuseUniform)) {
     return;
   }
+  if (material.uniforms.starMadeLodUseAxisLight) material.uniforms.starMadeLodUseAxisLight.value = false;
+  if (material.uniforms.starMadeLodUseSurfaceLight) material.uniforms.starMadeLodUseSurfaceLight.value = false;
 
   const count = Math.min(samples.length, lightVecUniform.length, lightDiffuseUniform.length);
 

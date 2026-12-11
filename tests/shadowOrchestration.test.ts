@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Box3, BoxGeometry, BufferGeometry, ClampToEdgeWrapping, Color, Group, Mesh, MeshBasicMaterial, NearestFilter, NoColorSpace, OrthographicCamera, PerspectiveCamera, Scene, ShaderMaterial, Texture, Vector3,
+import { Box3, BoxGeometry, BufferGeometry, ClampToEdgeWrapping, Color, FloatType, Group, Mesh, MeshBasicMaterial, MeshDepthMaterial, NearestFilter, NoColorSpace, OrthographicCamera, PerspectiveCamera, RedFormat, RGBAFormat, Scene, ShaderMaterial, Texture, Vector3,
   type Camera, type WebGLRenderer, type WebGLRenderTarget } from "three";
 import { createStarMadeCubeShadowPipeline, createStarMadeDirectionalShadowPipeline,
   bindStarMadeDirectionalShadowRoot, bindStarMadeDirectionalShadowRoots,
@@ -7,7 +7,8 @@ import { createStarMadeCubeShadowPipeline, createStarMadeDirectionalShadowPipeli
   createStarMadeLodShaderMaterial, applyStarMadeShadowParamsToShaderMaterial } from "../src";
 
 const bounds = () => new Box3(new Vector3(-5, -5, -5), new Vector3(5, 5, 5));
-function rendererDouble(onRender?: (scene: Scene, camera: Camera) => void) {
+function rendererDouble(onRender?: (scene: Scene, camera: Camera) => void,
+  compileAsync = async (scene: Scene) => scene) {
   const initialTarget = {name: "original-target"} as unknown as WebGLRenderTarget;
   const state = {target: initialTarget, layer: 4, mip: 2, color: new Color(0x123456), alpha: 0.25, renders: [] as Scene[]};
   const renderer = {
@@ -20,6 +21,7 @@ function rendererDouble(onRender?: (scene: Scene, camera: Camera) => void) {
     setRenderTarget: (target: WebGLRenderTarget, layer = 0, mip = 0) => { Object.assign(state, {target, layer, mip}); },
     setClearColor: (color: Color | number, alpha: number) => {state.color.set(color); state.alpha = alpha;},
     clear: () => {},
+    compileAsync,
     render: (scene: Scene, camera: Camera) => {
       scene.updateMatrixWorld(true);
       state.renders.push(scene);
@@ -37,6 +39,15 @@ function assertRestored(mock: ReturnType<typeof rendererDouble>) {
   expect(mock.renderer.autoClear).toBe(false);
   expect(mock.renderer.xr.enabled).toBe(true);
 }
+
+it("keeps full 32-bit shadow precision when storing only the red channel", () => {
+  for (const splitCount of [1, 3]) {
+    const compact = createStarMadeDirectionalShadowPipeline({ sceneBounds: bounds(), splitCount, singleChannelDepth: true });
+    expect(compact.renderTarget.texture.format).toBe(RedFormat);
+    expect(compact.renderTarget.texture.type).toBe(FloatType);
+    expect(createStarMadeDirectionalShadowPipeline({ sceneBounds: bounds(), splitCount }).renderTarget.texture.format).toBe(RGBAFormat);
+  }
+});
 function mesh(name: string) {
   const object = new Mesh(new BoxGeometry(), new MeshBasicMaterial());
   object.name = name;
@@ -44,6 +55,31 @@ function mesh(name: string) {
 }
 
 describe("Shadow pass orchestration regressions — no GPU claimed by renderer doubles", () => {
+  it("keeps independent cutout and hidden depth materials on a mixed model", () => {
+    const map = new Texture(), alphaMap = new Texture();
+    const lod = createStarMadeLodShaderMaterial({ mainTexture: map, alphaTest: .4 });
+    const cutout = new MeshBasicMaterial({ map, alphaMap, alphaTest: .6, opacity: .8 });
+    const hidden = new MeshBasicMaterial({ visible: false });
+    const caster = new Mesh(new BoxGeometry(), [lod, cutout, hidden]);
+    caster.name = "mixed cutouts";
+    const pipeline = createStarMadeDirectionalShadowPipeline({ sceneBounds: bounds() });
+    bindStarMadeDirectionalShadowRoot(pipeline, caster);
+    const mock = rendererDouble();
+    pipeline.render(mock.renderer);
+    const depth = (mock.state.renders[0].getObjectByName(caster.name) as Mesh).material as MeshDepthMaterial[];
+    expect(depth[0]).toBeInstanceOf(MeshDepthMaterial);
+    expect(depth[0].map).toBe(map);
+    expect(depth[0].alphaTest).toBe(.4);
+    expect(lod.uniforms.starMadeLodAlphaTest.value).toBe(.4);
+    expect(depth[1].alphaMap).toBe(alphaMap);
+    expect(depth[1].alphaTest).toBe(.6);
+    expect(depth[1].opacity).toBe(.8);
+    expect(depth[2].visible).toBe(false);
+    const shader = { fragmentShader: "gl_FragColor = vec4( vec3( 1.0 - fragCoordZ ), opacity );" };
+    depth[0].onBeforeCompile(shader as never, mock.renderer);
+    expect(shader.fragmentShader).toContain("vec3( gl_FragCoord.z )");
+  });
+
   it("keeps every caster pass, preserves original parents and world transforms", () => {
     const parent = new Group(); parent.position.set(10, 20, 30);
     const a = mesh("a"); a.position.set(1, 2, 3);
@@ -87,6 +123,60 @@ describe("Shadow pass orchestration regressions — no GPU claimed by renderer d
     const mock = rendererDouble(() => { throw new Error("simulated lost context"); });
     expect(() => pipeline.render(mock.renderer)).toThrow("simulated lost context");
     assertRestored(mock);
+  });
+
+  it("reuses the requested depth revision only while the render target is valid", () => {
+    const pipeline = createStarMadeDirectionalShadowPipeline({ sceneBounds: bounds() });
+    const caster = mesh("cached caster");
+    bindStarMadeDirectionalShadowRoot(pipeline, caster);
+    let fail = false;
+    const mock = rendererDouble(() => { if (fail) throw Error("interrupted draw"); });
+    pipeline.render(mock.renderer, 0);
+    pipeline.render(mock.renderer, 0);
+    expect(mock.state.renders).toHaveLength(1);
+
+    caster.position.x = 2;
+    pipeline.render(mock.renderer, 1);
+    expect(mock.state.renders).toHaveLength(2);
+    expect(mock.state.renders[1].getObjectByName(caster.name)!.matrixWorld.elements[12]).toBe(2);
+
+    const other = rendererDouble();
+    pipeline.render(other.renderer, 1);
+    expect(other.state.renders).toHaveLength(1);
+    pipeline.render(mock.renderer, 1);
+    pipeline.renderTarget.dispose();
+    pipeline.render(mock.renderer, 1);
+    bindStarMadeDirectionalShadowRoot(pipeline, caster);
+    pipeline.render(mock.renderer, 1);
+    expect(mock.state.renders).toHaveLength(5);
+
+    fail = true;
+    expect(() => pipeline.render(mock.renderer, 2)).toThrow("interrupted draw");
+    fail = false;
+    pipeline.render(mock.renderer, 2);
+    pipeline.render(mock.renderer);
+    pipeline.render(mock.renderer, 2);
+    expect(mock.state.renders).toHaveLength(9);
+    assertRestored(mock);
+  });
+
+  it("prepares the depth program under the correct target, preserving renderer state", async () => {
+    const pipeline = createStarMadeDirectionalShadowPipeline({ sceneBounds: bounds() });
+    const mock = rendererDouble(undefined, async scene => {
+      expect(mock.state.target).toBe(pipeline.renderTarget);
+      expect(mock.renderer.xr.enabled).toBe(false);
+      expect(scene.getObjectByName("prepared caster")).toBeDefined();
+      return scene;
+    });
+    await pipeline.prepare(mock.renderer);
+    bindStarMadeDirectionalShadowRoot(pipeline, mesh("prepared caster"));
+    const compiling = pipeline.prepare(mock.renderer);
+    assertRestored(mock);
+    await compiling;
+    expect(mock.state.renders).toHaveLength(0);
+    const failing = rendererDouble(undefined, async () => { throw Error("compile failed"); });
+    await expect(pipeline.prepare(failing.renderer)).rejects.toThrow("compile failed");
+    assertRestored(failing);
   });
 
   it("renders point-light maps, updates entity transforms and restores state on failures", () => {
@@ -230,7 +320,12 @@ describe("Shadow caster materials and exported diagnostics", () => {
     // Geometry submission and framebuffer behavior are checked separately on WebGL2.
     const invoke = (name: string) => {
       const object = rendered.getObjectByName(name) as Mesh;
-      object.onBeforeRender(mock.renderer, rendered, new PerspectiveCamera(), object.geometry, object.material as ShaderMaterial, null as never);
+      const { material } = object;
+      if (Array.isArray(material)) {
+        material.forEach((value, materialIndex) => object.onBeforeRender(mock.renderer, rendered, new PerspectiveCamera(), object.geometry, value, { materialIndex } as never));
+      } else {
+        object.onBeforeRender(mock.renderer, rendered, new PerspectiveCamera(), object.geometry, material as ShaderMaterial, null as never);
+      }
     };
     for (const [name] of originals) invoke(name);
     invoke("absent");
@@ -257,13 +352,13 @@ describe("Shadow caster materials and exported diagnostics", () => {
     const materialFor = (name: string) => (rendered.getObjectByName(name) as Mesh).material as ShaderMaterial;
     const genericName = kind === "directional" ? "StarMadeGenericShadowDepthMaterial" : "StarMadePointLightGenericShadowDepthMaterial";
     expect(materialFor("generic").name).toBe(genericName);
-    expect(materialFor("empty").name).toBe(genericName);
+    expect((rendered.getObjectByName("empty") as Mesh).material).toEqual([]);
     expect(materialFor("absent").name).toBe(genericName);
     expect(materialFor("no-geometry").name).toBe(genericName);
     expect(materialFor("cube").name).toBe("StarMadeCubeShadowDepthMaterial");
     expect(materialFor("alpha").name).toBe("StarMadeCubeShadowDepthMaterial:blended");
     expect(materialFor("lod").name).toBe("StarMadeLodShadowDepthMaterial");
-    expect(materialFor("array")).toBe(materialFor("cube"));
+    expect((rendered.getObjectByName("array") as Mesh).material).toEqual([materialFor("generic"), materialFor("cube")]);
     for (const layer of [0, 1, 2, 3, 7]) {
       expect(materialFor("cube").uniforms[`mainTex${layer}`].value).toBe(layers.get(layer));
       expect(materialFor("alpha").uniforms[`mainTex${layer}`].value).toBe(layers.get(layer));

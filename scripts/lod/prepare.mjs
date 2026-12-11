@@ -6,12 +6,15 @@ import { execFileSync } from 'node:child_process';
 import { Color, SRGBColorSpace } from 'three';
 import { readStarMadeLodCache, buildStarMadeLodCache } from '../../dist/node/lodCache.js';
 import { createStarMadeBlueprintLod } from '../../dist/geometry/blueprintLod.js';
-import { streamStarMadeInspection, segmentFromStarMadeWords } from '../../dist/inspection/streaming.js';
+import { streamStarMadeInspection } from '../../dist/inspection/streaming.js';
 import { inspectionDocumentFromBlueprint } from '../../dist/inspection/blueprint.js';
 import { blockDefinitionFromElementInfo } from '../../dist/starmade/blockConfig.js';
 
 const hash = data => createHash('sha256').update(data).digest('hex');
 const generator = 'starmade-blueprint-lod/1/average-linear-color/steps-1-2-4';
+const MAX_BLUEPRINT_BYTES = 512 * 1024 * 1024;
+const MAX_REGION_BYTES = 128 * 1024 * 1024;
+const MAX_BLUEPRINT_SEGMENTS = 512; // Decoder's 16 Mi block budget, at 32³ cells per segment.
 async function regularFile(path) {
   const info = await lstat(path);
   if (!info.isFile() || info.isSymbolicLink()) throw Error(`Expected regular source file: ${path}`);
@@ -37,7 +40,8 @@ async function listSources(input) {
     const data = join(directory,'DATA');
     try {
       if ((await lstat(data)).isSymbolicLink()) throw Error('LOD DATA cannot be a symlink');
-      for (const name of (await readdir(data)).filter(n=>n.endsWith('.smd3')).sort()) {
+      for (const name of (await readdir(data)).filter(n=>/\.smd[0-3]$/.test(n)).sort()) {
+        if (!name.endsWith('.smd3')) throw Error(`Unsupported blueprint region: ${name}`);
         sources.push({ path:join(data,name), entityPath, regionPath:`${entityPath}/DATA/${name}` });
       }
     } catch(error) { if(error.code!=='ENOENT') throw error; }
@@ -65,7 +69,11 @@ async function assets(starmadeRoot) {
 }
 async function snapshot(input,starmadeRoot) {
   const listing=await listSources(input), resource=await assets(starmadeRoot);
-  for(const source of listing.sources) source.fingerprint=hash(await regularFile(source.path));
+  for (const source of listing.sources) {
+    const bytes = await regularFile(source.path);
+    source.size = bytes.byteLength;
+    source.fingerprint = hash(bytes);
+  }
   const metadataKey=hash(JSON.stringify(listing.metadata.map(([name,data])=>[name,data===null?null:hash(data)])));
   for(const source of listing.sources) source.configurationKey=hash(JSON.stringify([generator,resource.fingerprint,metadataKey,source.regionPath,listing.sources.filter(s=>s.entityPath===source.entityPath && s.path!==source.path).map(s=>[s.regionPath,s.fingerprint])]));
   return {...listing,resource,identity:hash(JSON.stringify([resource.fingerprint,metadataKey,listing.sources.map(s=>[s.regionPath,s.fingerprint])]))};
@@ -100,10 +108,11 @@ async function palette(resource) {
   return {lookup:type=>table.get(type),definitions};
 }
 async function decode(state) {
-  const {registerAllFactories,streamBlueprintFolder,streamSmd3,readIcoSideNormals}=await import('starmade-decoder');
-  registerAllFactories();
+  const {inspectBlueprint,streamSmd3,readIcoSideNormals}=await import('starmade-decoder');
   const sideNormals=readIcoSideNormals(await regularFile(join(state.resource.root,'data/IcoVectors.bin')));
   const records=[], nodes=[];
+  const segments = new Map();
+  let segmentIndex = 0;
   async function* events() {
     if(state.loose) {
       yield {kind:'entity',path:basename(state.root),parentPath:null,name:basename(state.root)};
@@ -111,11 +120,42 @@ async function decode(state) {
         if(e.kind==='segment'){const raw={...e,entityPath:basename(state.root),regionPath:basename(state.root)};records.push(raw);yield raw;}
         else yield e;
       }
-    } else for await(const e of streamBlueprintFolder(state.root,{segmentOptions:{sideNormals}})) {if(e.kind==='segment')records.push(e);yield e;}
+    } else {
+      const regionBytes = state.sources.reduce((total, source) => total + source.size, 0);
+      if (regionBytes > MAX_BLUEPRINT_BYTES || state.sources.some(source => source.size > MAX_REGION_BYTES)) {
+        throw Error('Blueprint region byte budget exceeded');
+      }
+      const manifest = await inspectBlueprint(state.root, {
+        maxTotalBytes: MAX_BLUEPRINT_BYTES - regionBytes,
+        segmentOptions: { sideNormals, maxInputBytes: MAX_REGION_BYTES }
+      });
+      if (manifest.end.status !== 'complete') {
+        yield manifest.end;
+        return;
+      }
+      yield* manifest.entities;
+      for (const source of state.sources) {
+        for await (const event of manifest.streamRegion(source.regionPath)) {
+          if (event.kind === 'segment') {
+            if (records.length >= MAX_BLUEPRINT_SEGMENTS) throw Error('Blueprint block budget exceeded');
+            const record = { ...event, entityPath: source.entityPath, regionPath: source.regionPath };
+            records.push(record);
+            yield record;
+          } else if (event.status !== 'complete') {
+            yield event;
+            return;
+          }
+        }
+      }
+      yield manifest.end;
+    }
   }
-  for await(const event of streamStarMadeInspection(events())) if(event.kind==='entity')nodes.push(event.node);
+  for await (const event of streamStarMadeInspection(events())) {
+    if (event.kind === 'entity') nodes.push(event.node);
+    if (event.kind === 'segment') segments.set(records[segmentIndex++], event.segment);
+  }
   for(const record of records) record.fingerprint=hash(new Uint8Array(record.words.buffer,record.words.byteOffset,record.words.byteLength));
-  return {records,nodes};
+  return {records,nodes,segments};
 }
 function documentFromCaches(state,caches) {
   const nodes=new Map(), regions=[];
@@ -130,8 +170,8 @@ function documentFromCaches(state,caches) {
   return {schema:1,generator,entities:[...nodes.values()],regions,cache:{regions:caches.length,reused:caches.reduce((n,c)=>n+(c.reused??c.entries.length),0),built:caches.reduce((n,c)=>n+(c.built??0),0)}};
 }
 /** Read-only warm path hashes sources/resources, never decodes SMD3, parses BlockConfig or decodes PNG images. */
-export async function readBlueprintLod(input,{starmadeRoot}) {
-  const state=await snapshot(input,starmadeRoot), caches=[];
+async function readSnapshotCaches(state, input, starmadeRoot) {
+  const caches=[];
   for(const source of state.sources) {
     const cache=await readStarMadeLodCache({sourcePath:source.path,configurationKey:source.configurationKey});
     if(!cache || cache.sourceFingerprint!==source.fingerprint)return undefined;
@@ -140,13 +180,19 @@ export async function readBlueprintLod(input,{starmadeRoot}) {
   if((await snapshot(input,starmadeRoot)).identity!==state.identity)return undefined;
   return documentFromCaches(state,caches);
 }
+export async function readBlueprintLod(input,{starmadeRoot}) {
+  return readSnapshotCaches(await snapshot(input,starmadeRoot),input,starmadeRoot);
+}
 /** Explicit generation: write only managed sidecar directories, never StarMade source files. */
 export async function prepareBlueprintLod(input,{starmadeRoot}) {
-  const state=await snapshot(input,starmadeRoot), visual=await palette(state.resource), decoded=await decode(state), records=decoded.records, caches=[];
+  const state = await snapshot(input,starmadeRoot);
+  const cached = await readSnapshotCaches(state,input,starmadeRoot);
+  if (cached) return cached;
+  const visual=await palette(state.resource), decoded=await decode(state), records=decoded.records, caches=[];
   const transformed=inspectionDocumentFromBlueprint(decoded.nodes,visual.definitions,'lod');
   const nodes=decoded.nodes.map(node=>({...node,transform:transformed.document.entity(node.id).transform,diagnostics:transformed.diagnostics.filter(d=>d.entityId===node.id)}));
   if((await snapshot(input,starmadeRoot)).identity!==state.identity)throw Error('LOD sources changed during decoding');
-  const segments=new Map(records.map(r=>[r,segmentFromStarMadeWords(r)]));
+  const segments = decoded.segments;
   for(const source of state.sources) {
     const own=records.filter(r=>r.regionPath===source.regionPath), entries=[];
     for(const record of own) {

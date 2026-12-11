@@ -1,10 +1,53 @@
 import { describe, expect, it } from "vitest";
 import { BufferAttribute, BufferGeometry, Float32BufferAttribute, IntType } from "three";
-import { applyStarMadeBlockLightToEncodedCubeGeometry } from "../src/geometry/blockLightGeometry";
+import { applyStarMadeBlockLightToEncodedCubeGeometry, bakeStarMadeFaceLighting } from "../src/geometry/blockLightGeometry";
 import { createStarMadeEncodedCubeGeometry, createStarMadeEncodedCubeShapeFaces } from "../src/geometry/starmadeEncodedCube";
 import { computeStarMadeBlockLightVolume, type StarMadeBlockLightVolume, type StarMadeGridPoint3 } from "../src/starmade/blockLighting";
+import { blockDefinitionFromConfig } from "../src/starmade/blockConfig";
 
 describe("applyStarMadeBlockLightToEncodedCubeGeometry", () => {
+  it("stores light changes inside a cube face and reserves a dark tile for distant faces", () => {
+    const shape = createStarMadeEncodedCubeGeometry({visibleSides: [true,false,false,false,false,false]});
+    const volume = computeStarMadeBlockLightVolume({ size: [10,10,10], rayCount: 1, rayLength: 2,
+      sources: [{grid: [2,3], color: [0,0,1,1]}, { grid: [2,2], position:[2,2,2], color:[0,0,1,1] }] });
+    const options: Parameters<typeof bakeStarMadeFaceLighting>[2] = {
+      volume, volumeShift: [2,2,2], sample: ([x]) => x > 2 ? [-1,0,2] : [0,0,0]
+    };
+    const texture = bakeStarMadeFaceLighting(shape, [-16,-16,-16], options);
+    const uv = shape.getAttribute("starMadeFaceLightUv");
+    expect(uv.getX(0)).toBeGreaterThan(0);
+    const { data, width } = texture.image;
+    expect(data[(8 * width + 18) * 4 + 2]).toBe(255);
+    expect(data[(8 * width + 30) * 4 + 2]).toBe(0);
+    const back = bakeStarMadeFaceLighting(createStarMadeEncodedCubeGeometry({visibleSides: [false,true,false,false,false,false]}),
+      [-16,-16,-16], {...options, volume: {...volume, sources:[volume.sources[0]]}});
+    expect(back.image.data.some(Boolean)).toBe(false);
+    applyStarMadeBlockLightToEncodedCubeGeometry(shape, [-16,-16,-16], {
+      volume, volumeShift: [2,2,2], faceLightAtlas: true
+    });
+    expect(shape.getAttribute("ivert").getX(0) >>> 16).toBe(0);
+    const skipped = bakeStarMadeFaceLighting(shape, [-16,-16,-16], {...options, refine: () => false});
+    expect(skipped.image.data.some(Boolean)).toBe(false);
+    const wedge = createStarMadeEncodedCubeGeometry({block: blockDefinitionFromConfig({id: 1,name:"Wedge",blockStyle:1})});
+    expect(bakeStarMadeFaceLighting(wedge, [-16,-16,-16], options).image.data.some(Boolean)).toBe(true);
+    const dark = bakeStarMadeFaceLighting(shape, [100,100,100], options);
+    expect(shape.getAttribute("starMadeFaceLightUv").getX(0)).toBe(0);
+    expect(dark.image.data.some(Boolean)).toBe(false);
+    expect(() => bakeStarMadeFaceLighting(new BufferGeometry(), [0,0,0], options)).toThrow(/face metadata/);
+    texture.dispose(); back.dispose(); dark.dispose(); skipped.dispose();
+  });
+  it("restores direct light on the exposed surface of a recessed slab", () => {
+    const geometry = createStarMadeEncodedCubeGeometry({slab: 3, orientation: 2});
+    const volume = computeStarMadeBlockLightVolume({size: [5, 5, 5], sources: [], solids: []});
+    const apply = () => applyStarMadeBlockLightToEncodedCubeGeometry(geometry, [-16,-16,-16], {
+      volume, volumeShift: [2,2,2], surfaceLight: (_point, normal) => normal[1] > 0 ? [0, 0, 1] : [0, 0, 0]
+    });
+    expect(apply().vertexCount).toBe(24);
+    const encoded = geometry.getAttribute("ivert");
+    expect(Array.from({length: 24}, (_, i) => (encoded.getX(i) >>> 26) & 31).filter(Boolean)).toEqual([31,31,31,31]);
+    delete geometry.userData.starMadeShapeFaces;
+    expect(apply().vertexCount).toBe(24);
+  });
   it.each([1, 3])("shares light at the actual fractional corners of slab %s", slab => {
     const options = {slab, orientation:2};
     const geo = createStarMadeEncodedCubeGeometry(options);

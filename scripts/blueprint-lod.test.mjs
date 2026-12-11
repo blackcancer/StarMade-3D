@@ -3,6 +3,7 @@ import { test, mock } from 'node:test';
 import { mkdir, mkdtemp, readFile, writeFile, rm, readdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { deflateSync } from 'node:zlib';
+import { createServer } from 'vite';
 import { BlockConfig, BlueprintHeader, emptySegment, emptySmd3File, setBlock, writeSmd3, writeSmbph, writeSmbpm } from 'starmade-decoder';
 import { prepareBlueprintLod, readBlueprintLod } from './lod/prepare.mjs';
 
@@ -90,13 +91,18 @@ test('host prepares all LOD levels beside SMD3, preserves nested docks and reads
     }
     const originalPath = process.env.PATH;
     const load = mock.method(BlockConfig, 'load', () => { throw Error('Warm path parsed BlockConfig'); });
-    let warm;
-    try { process.env.PATH = '/missing-lod-test-executables'; warm = await readBlueprintLod(f.blueprint, f.options); }
+    let warm, preparedAgain;
+    try {
+      process.env.PATH = '/missing-lod-test-executables';
+      warm = await readBlueprintLod(f.blueprint, f.options);
+      preparedAgain = await prepareBlueprintLod(f.blueprint, f.options);
+    }
     finally { process.env.PATH = originalPath; load.mock.restore(); }
     assert.equal(load.mock.callCount(), 0);
     assert.deepEqual(warm.entities, generated.entities);
     assert.deepEqual(warm.regions, generated.regions);
     assert.deepEqual(warm.cache, { regions: 3, reused: 12, built: 0 });
+    assert.deepEqual(preparedAgain, warm);
   } finally { await f.cleanup(); }
 });
 
@@ -147,4 +153,52 @@ test('loose server-database SMD3 uses the same sidecar contract and refuses syml
     const link = join(f.directory, 'linked.smd3'); await symlink(source, link);
     await assert.rejects(prepareBlueprintLod(link, f.options), /symlink/);
   } finally { await f.cleanup(); }
+});
+
+test('block catalogue HTTP cache follows vanilla and custom file revisions', async () => {
+  const f = await fixture();
+  const previousRoot = process.env.STARMADE_DIR;
+  process.env.STARMADE_DIR = f.starmadeRoot;
+  const load = mock.method(BlockConfig, 'load');
+  let server;
+  try {
+    server = await createServer({ logLevel: 'silent', server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false, watch: null } });
+    await server.listen();
+    const url = `http://127.0.0.1:${server.httpServer.address().port}/starmade-assets/config/block-config.json`;
+    async function readCatalogue(expectedName) {
+      const response = await fetch(url);
+      assert.equal(response.status, 200);
+      const json = await response.text();
+      assert.equal(JSON.parse(json).elementInfo[0].identity.name, expectedName);
+      return json;
+    }
+    const before = await readCatalogue('Hull');
+    assert.equal(await readCatalogue('Hull'), before);
+    const raw = await fetch(url, { headers: { 'accept-encoding': 'identity' } });
+    assert.equal(raw.headers.get('content-encoding'), null);
+    assert.equal(await raw.text(), before);
+    const compressed = await fetch(url, { headers: { 'accept-encoding': 'gzip' } });
+    assert.equal(compressed.headers.get('content-encoding'), 'gzip');
+    assert.equal(await compressed.text(), before);
+    assert.equal(load.mock.callCount(), 1);
+
+    const original = await readFile(f.config, 'utf8');
+    await writeFile(f.config, original.replace('Hull', 'Base'));
+    await readCatalogue('Base');
+    assert.equal(load.mock.callCount(), 2);
+
+    const custom = join(f.starmadeRoot, 'customBlockConfig/BlockConfigImport.xml');
+    await mkdir(join(custom, '..'));
+    await writeFile(custom, original.replace('Hull', 'Blue'));
+    await readCatalogue('Blue');
+    await rm(custom);
+    await readCatalogue('Base');
+    assert.equal(load.mock.callCount(), 4);
+  } finally {
+    if (server) await server.close();
+    load.mock.restore();
+    if (previousRoot === undefined) delete process.env.STARMADE_DIR;
+    else process.env.STARMADE_DIR = previousRoot;
+    await f.cleanup();
+  }
 });

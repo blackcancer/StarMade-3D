@@ -1,6 +1,6 @@
 # Progressive blueprint loading
 
-StarMade-Decoder 2.1.0 supplies `streamBlueprintFolder`, `streamSment` and
+StarMade-Decoder 2.3.0 supplies `streamBlueprintFolder`, `streamSment` and
 `streamSmd3`. StarMade-3D consumes the folder/archive event contract structurally:
 Decoder remains a host-side dependency and is not bundled into browser code.
 
@@ -56,7 +56,12 @@ can be interrupted. Use the built-in encoder for trusted projected Decoder event
 this protocol is not a lossless file-editing serialization.
 
 The Vite endpoint `/starmade-assets/blueprints/isanth.stream` uses Decoder on demand
-and waits for HTTP drain. Isanth displays an initial cube preview as each segment
+with an operation-local SDK Tag registry and waits for HTTP drain. For clients
+that accept gzip, it compresses the same version-1 frames and flushes each frame
+so segment delivery remains progressive. The browser transparently decompresses
+the response. `transferredBytes` in the stream diagnostics counts decoded frame
+bytes. Resource Timing exposes the compressed HTTP body as `encodedBodySize`.
+Isanth displays an initial cube preview as each segment
 arrives and repairs shared boundary faces for touching segments. The completed
 scene then applies the existing lighting, native LOD models, shadows and Display
 passes. The loading indicator distinguishes this preview from the final scene.
@@ -115,8 +120,9 @@ The atlas textures are initialized once with `renderer.initTexture`, yielding an
 animation frame between textures. This moves the large upload/mipmap initialization
 out of the first draw and allows the browser to service other work between calls.
 Each texture call can still block; this is not a worker or fully asynchronous GPU
-upload. Final shadow-map preparation is not included in scene `compileAsync` and
-can still stall its first pass.
+upload. The color pass's `compileAsync` does not prepare the depth programs.
+Isanth prepares those separately under the shadow render target while Display
+assets are in flight. The first draw still populates the entire depth map.
 
 Both preparations are enabled by default. For repeatable comparisons, use:
 
@@ -152,3 +158,18 @@ and gap 1,025 ms. First preview latency was 4,939 ms versus 5,018 ms: no first-i
 speedup is claimed. All 11 atlases were 4096×4096. The first final shadow call still
 took about 2,246 ms in both modes and remains a separate optimization opportunity.
 The repeated four-view comparison also had zero differing pixels.
+
+## Directional depth reuse
+
+Pass the same revision to `shadow.render(renderer, revision)` while the contents
+of the directional depth map remain valid. Increment the revision for changes to
+caster transforms, visibility, geometry, material, alpha animation frames, the
+light camera or the WebGL context. Rebinding casters or disposing the target also
+invalidates the map. Omitting the revision draws every time. Receiver projection
+changes still refresh the cascade thresholds on every call.
+
+Isanth's final ship and light are static. Its revision follows the transparent
+texture frame and context restoration. `isanth.html?shadowCache=0` forces a depth
+draw on each frame. Depth resolution, bias, receiver-plane correction and filtering
+are identical in both modes. `STARMADE_SHADOW_BENCHMARK=1 npm run test:isanth:views`
+reports paired timings for reused and forced passes on the same scene.

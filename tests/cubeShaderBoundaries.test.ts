@@ -14,6 +14,14 @@ import {
 
 import { injectStarMadeShadowVertex, injectStarMadeShadowFragment, injectStarMadeLodShadowFragment } from "../src/shaders/shadowShaderTransform";
 
+it("links the face-light atlas and initializes its default sample to black", () => {
+  const material = createStarMadeCubeShaderMaterial({faceLightAtlas: true});
+  expect(material.vertexShader).toContain("starMadeFaceLightCoord = starMadeFaceLightUv");
+  expect(material.fragmentShader).toContain("texture(starMadeFaceLightMap, starMadeFaceLightCoord)");
+  expect([...material.uniforms.starMadeFaceLightMap.value.image.data]).toEqual([0,0,0,0]);
+  expect(material.defaultAttributeValues.starMadeFaceLightUv).toEqual([0,0]);
+});
+
 // Evaluate the scalar arithmetic/control flow from the emitted GLSL with a
 // recording sampler. This checks cascade selection, not GPU compilation or pixels.
 function scalarShadow(fragment: string, splits: number, far: Vector4, depth: number) {

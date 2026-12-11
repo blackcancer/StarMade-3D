@@ -1,20 +1,29 @@
-# StarMade-3D 1.0.0
+# StarMade-3D 1.2.0
 
-TypeScript/ESM library for rendering and inspecting decoded StarMade creations.
+- Local light follows the shape of slabs, slopes, grates and pipes. Grates
+  cast shadows through their actual geometry, and their exposed faces receive
+  direct and reflected light.
+- The directional shadow pass respects material groups and alpha cutouts.
+  Opposing light sources retain their colors on LOD faces.
+- Isanth loads lossless 4K atlases and reuses geometry and lighting work. The
+  corrected scene's median cold start fell from 22.44 s to 11.57 s in three
+  Chromium runs per build. The grate, slab and pipe views match pixel for pixel
+  across the optimization.
+- Development and integration now use StarMade-Decoder 2.3.0.
 
-- Cube/slab/wedge and LOD rendering adapters, with qualified lighting fixes.
-- Logical block references, selection, cuts, inspection and comparison.
-- Saved functional connections, recursive docking trees and static saved rail poses.
-- Host-owned asset loading, cancellation/disposal, PNG and qualified glTF/GLB export.
-- No editor, persistence engine or gameplay simulation: these belong to consumers.
-
-The npm-compatible tarball is attached to this release, following StarMade-Decoder:
+## Install
 
 ```sh
-npm install https://github.com/blackcancer/StarMade-3D/releases/download/v1.0.0/starmade-3d-1.0.0.tgz three@0.164.1
+npm install starmade-3d@1.2.0 three@0.164.1
 ```
 
-Game shaders and assets are not included. Configure the external shader corpus
-before creating native materials; see docs/assets.md. Three.js ^0.164.1 is a peer.
-Measured results and supported limitations are in docs/v1-validation.md.
-No claim of native-client pixel equivalence or npmjs.org publication is made.
+Install from [npmjs](https://www.npmjs.com/package/starmade-3d/v/1.2.0),
+[GitHub Packages](https://github.com/blackcancer/StarMade-3D/pkgs/npm/starmade-3d),
+or the attached `starmade-3d-1.2.0.tgz`. The GitHub Packages distribution uses
+`@blackcancer/starmade-3d` in imports. See the [installation guide](README.md#install).
+
+The host supplies shaders, textures, models and blueprints from its StarMade
+installation. [Asset setup](docs/assets.md)
+
+[Changelog](CHANGELOG.md) · [Release validation](docs/v1.2.0-validation.md) ·
+[Isanth performance](docs/performance-2026-12-11.md)

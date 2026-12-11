@@ -8,9 +8,11 @@ import {
   createStarMadeBlockLightSolidFromBlock,
   createStarMadeLodSideDataFromVolume,
   createStarMadeOcclusionSample,
+  createStarMadeSurfaceLightSampler,
   getStarMadeBlockLightFaceLight,
   getStarMadeBlockLightFaceLightDirection,
   getStarMadeBlockLightFaceVertexLight,
+  getStarMadeBlockLightVolumeCell,
   getStarMadeBlockLightShapeFaceVertexLight,
   getStarMadeBlockLightSurfaceCell,
   getStarMadeBlockLightSurfaceTopAverageLight,
@@ -52,6 +54,166 @@ function face(overrides: Partial<StarMadeBlockLightShapeFace> = {}): StarMadeBlo
 }
 
 describe("block light sampling at boundaries", () => {
+  it("reflects blue from a lit wall onto a surface facing away from the lamp, without leaking through blockers", () => {
+    const target = [2, 2, 2] as const;
+    const point = [2, 2, 2.45] as const;
+    const normal = [0, 0, 1] as const;
+    const wall = { position: [2, 2, 4] as const };
+    const lamp = { grid: [3, 2] as const, position: [3.4, 2, 2.2] as const, color: [0, .6, 1, 1] as const };
+    const scene = (obstacle?: StarMadeBlockLightSolid) => computeStarMadeBlockLightVolume({
+      size: [10, 10, 10], rayCount: 1, rayLength: 3,
+      sources: [lamp], solids: [wall, ...(obstacle ? [obstacle] : [])]
+    });
+    const direct = createStarMadeSurfaceLightSampler(scene());
+    expect(direct(point, normal, target)).toEqual([0, 0, 0]);
+    const withBounce = (obstacle?: StarMadeBlockLightSolid) => createStarMadeSurfaceLightSampler(scene(obstacle), { bounceAlbedo: 0.65 });
+    const blue = withBounce()(point, normal, target);
+    expect(blue[0]).toBe(0);
+    expect(blue[2]).toBeGreaterThan(.005);
+    expect(blue[1]).toBeCloseTo(blue[2] * .6);
+    const solid: StarMadeBlockLightSolid = { position: [2, 2, 3], occlusionTriangles: [
+      [[-.4, -.4, 0], [.4, -.4, 0], [0, .4, 0]]
+    ] };
+    expect(withBounce(solid)(point, normal, target)).toEqual([0, 0, 0]);
+  });
+
+  it("samples exposed slab triangles and skips transmissive, emissive and distant reflecting cells", () => {
+    const reflect = createStarMadeBlockLightSolidFromBlock({blockStyle: 2, slab:0, transparent:false,
+      lightSource:false, lodShape:"", lodShapeStyle:0}, {position: [2,2,4]});
+    const litScene = computeStarMadeBlockLightVolume({size: [20,10,10], rayCount: 1, rayLength: 3,
+      sources: [{grid:[2,2], position:[2,2,2], color:[0,0,1,1]}, {
+        grid:[2,3], position:[2,2,3], color:[0,0,0,0]
+      }],
+      solids: [reflect, {position:[2,2,2]}, {position:[1,2,3], rayPassable: true}, {position:[15,2,2]}]});
+    const sample = createStarMadeSurfaceLightSampler(litScene, {bounceAlbedo: 1});
+    expect(sample([2.2,2.1,2.8], [0,0,1], [2,2,3])[2]).toBeGreaterThan(0);
+    expect(sample([2.2,2.1,1.3], [0,0,-1], [2,2,1])).toEqual([0,0,0]);
+    expect(createStarMadeSurfaceLightSampler(volume([reflect]), {bounceAlbedo: 1})([2,2,3], [0,0,1], [2,2,3])).toEqual([0,0,0]);
+  });
+
+  it("projects alternating blue stripes behind a grate and stops light at an opaque slab", () => {
+    const make = (solids: readonly StarMadeBlockLightSolid[], area = false) => createStarMadeSurfaceLightSampler(computeStarMadeBlockLightVolume({
+      size: [8,8,8], rayCount: 1, rayLength: 3,
+      sources: [{grid:[2,2], position:[2,2,2],color:[0,1,1,1]}], solids
+    }), area ? { emissionPoints: () => [[0,0,0],[0,0,.4]] } : {});
+    const grate: StarMadeBlockLightSolid = {position:[3,2,2], occlusionTriangles: [
+      [[0,-.5,-.05],[0,.5,-.05],[0,.5,.05]], [[0,-.5,-.05],[0,.5,.05],[0,-.5,.05]]
+    ]};
+    const sample = make([grate]);
+    const receive = (sampler: typeof sample, z: number) => sampler([4,2,z], [-1,0,0], [4,2,2])[2];
+    expect(receive(sample, 2)).toBe(0);
+    expect(receive(make([grate], true), 2)).toBeCloseTo(.13, 1);
+    expect(receive(sample, 2.35)).toBeGreaterThan(.1);
+    expect(receive(sample, 1.65)).toBeGreaterThan(.1);
+    expect(sample([5.5, 5.5, 5.5], [-1,0,0], [5,5,5])).toEqual([0,0,0]);
+    const slab = createStarMadeBlockLightSolidFromBlock({blockStyle:0, slab:2, transparent:false,
+      lightSource:false, lodShape:"", lodShapeStyle:0}, {position:[3,2,2],orientation:4});
+    expect(receive(make([slab]), 2.35)).toBe(0);
+    expect(receive(make([slab], true), 2.35)).toBe(0);
+  });
+
+  it("walks vertical rays through a multi-bar mesh without filling its gaps", () => {
+    const bars = Array.from({length: 4}, (_, i) => {
+      const z = i * .2 - .35;
+      const a = [-.07,0,z] as const, b = [.07,0,z] as const;
+      const c = [.07,0,z + .12] as const, d = [-.07,0,z + .12] as const;
+      return [[a,b,c], [a,c,d]] as const;
+    }).flat();
+    const cast = (z: number) => createStarMadeSurfaceLightSampler(computeStarMadeBlockLightVolume({
+      size: [8,8,8], rayCount: 1, rayLength: 3,
+      sources: [{grid:[2,2], position:[2,4,2 + z],color:[0,1,1,1]}],
+      solids: [{position:[2,3,2], occlusionTriangles:bars}]
+    }))([2,2,2 + z], [0,1,0], [2,2,2])[2];
+    expect(cast(-.3)).toBe(0);
+    expect(cast(-.19)).toBeGreaterThan(.1);
+  });
+
+  it("lights exposed model vertices and shadows the vertices screened by grate bars", () => {
+    // At x=2 the center ray crosses a bar. A second ray enters the opening
+    // at z≈2.46 and reaches the very same blue emitter.
+    const sample = createStarMadeSurfaceLightSampler(computeStarMadeBlockLightVolume({
+      size: [10, 10, 10], rayCount: 1, rayLength: 3,
+      sources: [{ grid: [3, 2], position: [3, 2, 2], color: [0, .6, 1, 1] }],
+      solids: [{ position: [1, 2, 2] }, { position: [2, 2, 2], occlusionTriangles: [
+        [[0, -.5, -.1], [0, .5, -.1], [0, 0, .1]]
+      ] }]
+    }));
+    expect(sample([1.5, 2, 2], [1, 0, 0], [1, 2, 2])).toEqual([0, 0, 0]);
+    const blue = sample([1.5, 2, 2.45], [1, 0, 0], [1, 2, 2]);
+    expect(blue[2]).toBeGreaterThan(.1);
+    expect(blue[1]).toBeCloseTo(blue[2] * .6);
+    expect(sample([1.5, 2, 2.45], [-1, 0, 0], [1, 2, 2])).toEqual([0, 0, 0]);
+    expect(sample([1.5, 2, 2.45], [1, 0, 0], [3, 2, 2])).toEqual([0, 0, 0]);
+    expect(sample([9, 2, 2], [-1, 0, 0], [9, 2, 2])).toEqual([0, 0, 0]);
+    const acrossWall = createStarMadeSurfaceLightSampler(computeStarMadeBlockLightVolume({
+      size: [8, 8, 8], sources: [{grid: [4, 2], position: [4, 2, 2], color: [0, 0, 1, 1]}],
+      solids: [{position: [2, 2, 2]}, {position: [3, 2, 2]}], rayCount: 1, rayLength: 3
+    }));
+    expect(acrossWall([2.4, 2, 2], [1, 0, 0], [2, 2, 2])).toEqual([0, 0, 0]);
+  });
+  it("keeps red and blue in opposite incoming hemispheres of the LOD receiver", () => {
+    const position = [3, 2, 2] as const;
+    const model = computeStarMadeBlockLightVolume({
+      size: [8, 5, 5],
+      sources: [
+        { grid: [5, 2], position: [5, 2, 2], color: [1, 0, 0, 1] },
+        { grid: [1, 2], position: [1, 2, 2], color: [0, 0, 1, 1] }
+      ],
+      solids: [{ position }]
+    });
+    const { axisLight } = computeStarMadeLodBlockLightFromVolume({ volume: model, position });
+    expect(axisLight![4][0]).toBe(0);
+    expect(axisLight![4][2]).toBeGreaterThan(0);
+    expect(axisLight![5][0]).toBeGreaterThan(0);
+    expect(axisLight![5][2]).toBe(0);
+  });
+  it("casts through a slab's empty quarter and stops at the same slab rotated into the ray", () => {
+    const block = { blockStyle: 0, slab: 3, transparent: false, lightSource: false, lodShape: "", lodShapeStyle: 0 } as const;
+    const receiver = [1, 2, 2] as const;
+    const cast = (orientation: number) => computeStarMadeBlockLightVolume({
+      size: [8, 5, 5], rayCount: 1, rayLength: 5,
+      sources: [{ grid: [5, 2], position: [5, 2, 2], color: [1, 0, 0, 1] }],
+      solids: [{ position: [0, 2, 2] }, createStarMadeBlockLightSolidFromBlock(block, { position: [3, 2, 2], orientation })]
+    });
+    // The sample travels along +X at y = 0 relative to the slab. The bottom
+    // quarter ends below it, whereas the quarter normal to +X crosses it.
+    expect(getStarMadeBlockLightVolumeCell(cast(2), receiver)?.gather[0]).toBeGreaterThan(0);
+    expect(getStarMadeBlockLightVolumeCell(cast(4), receiver)?.gather[0]).toBe(0);
+  });
+
+  it("uses the holes in an explicit local occlusion mesh without treating it as a full cube", () => {
+    const cast = (shift: number) => computeStarMadeBlockLightVolume({
+      size: [8, 5, 5], rayCount: 1, rayLength: 5,
+      sources: [{ grid: [5, 2], position: [5, 2, 2], color: [0, 0, 1, 1] }],
+      solids: [{ position: [0, 2, 2] }, {
+        position: [3, 2, 2], occlusionTriangles: [[[0, shift - .2, -.3], [0, shift + .2, -.3], [0, shift, .3]]]
+      }]
+    });
+    expect(getStarMadeBlockLightVolumeCell(cast(.3), [1, 2, 2])?.gather[2]).toBeGreaterThan(0);
+    expect(getStarMadeBlockLightVolumeCell(cast(0), [1, 2, 2])?.gather[2]).toBe(0);
+  });
+  it("samples only integer neighbors in stable Y/Z/X order, including an outside-volume emitter", () => {
+    const model = computeStarMadeBlockLightVolume({
+      size: [10_000, 10_000, 10_000],
+      sources: [{ grid: [-1, 0], position: [-1, 0, 0], color: [1, 0, 0, 1] }],
+      solids: [{ position: [1.5, 0, 0] }, { position: [9999, 9999, 9999] }],
+      rayCount: 8, rayLength: 2
+    });
+    expect(model.cells.map(cell => cell.position)).toEqual([
+      [0, 0, 0], [9999, 9998, 9999], [9999, 9999, 9998], [9998, 9999, 9999]
+    ]);
+  });
+
+  it("keeps high grid coordinates distinct from packed numeric keys", () => {
+    for (const position of [[150000, 1, 1], [1, 150000, 1], [1, 1, 150000]] as const) {
+      const model = computeStarMadeBlockLightVolume({
+        size: [200_000, 200_000, 200_000], sources: [], solids: [{ position }],
+        rayCount: 8, rayLength: 2
+      });
+      expect(model.cells).toHaveLength(6);
+      expect(model.cells.map(cell => cell.position)).toContainEqual([position[0], position[1] + 1, position[2]]);
+    }
+  });
   it("lights recessed slab faces from their own open cell without lighting the closed boundary", () => {
     const inset=face({vertices:[[-1,0,-1],[1,0,-1],[1,0,1],[-1,0,1]],fullAxisSide:null});
     const closed=face();

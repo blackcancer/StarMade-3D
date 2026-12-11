@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.2.0 — 2026-12-12
+
+- Update the development and integration reference to StarMade-Decoder 2.3.0 (`839b5c9`), including the dependency lock and CI checkout.
+- Sample lighting from occupied voxel boundaries with exact ray results, including sparse structures with widely separated attachments.
+- Reuse directional depth maps across unchanged caster frames while preserving animated alpha masks. Remove duplicate shadow clears.
+- Compress the inspection HTTP stream losslessly and cache the projected block catalogue by file revision.
+- Use Decoder's blueprint manifest and targeted region streaming for LOD generation. Reuse a fully valid sidecar before loading the palette or decoding segments.
+- Load Isanth's full-resolution atlas families concurrently, decode with ImageBitmap where available and accelerate lossless RGBA normal conversion.
+- Prepare the initial depth programs while Display assets load and use a single 32-bit depth channel for Isanth's 2048² shadow map.
+- Prepare verified lossless WebP derivatives of the installed Isanth atlases, retaining PNG fallback and identical RGBA pixels on upload.
+- Intersect local light rays with partial block geometry and support explicit opaque occlusion triangles for special models.
+- Preserve opposing local light colors on LOD faces, and respect material groups and alpha cutouts in shadow depth.
+- Trace nearby emitters from LOD vertices and partial cube faces, using the opaque mesh of static models for local occlusion. Tighten the Isanth shadow frustum for finer projected detail at the same map size.
+- Preserve local shadows inside block faces near Isanth’s grates and slabs. Add a visibility-tested diffuse bounce for the dark sides of those models.
+- Accelerate exact local-light occlusion with a shared triangle hierarchy, reuse duplicate LOD vertex samples, and overlap model loading with blueprint streaming.
+- Distribute the npm package through npmjs and GitHub Packages alongside the GitHub release archive.
+
 ## 1.1.0 — 2026-09-24
 
 - Add persistent per-SMD3 blueprint LOD sidecars, levels 1/2/4, greedy face merging, averaged local colors and simplified self-emission.

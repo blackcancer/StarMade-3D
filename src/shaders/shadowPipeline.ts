@@ -1,15 +1,18 @@
 import {
   Box3,
+  BasicDepthPacking,
   ClampToEdgeWrapping,
   Color,
   DoubleSide,
   FloatType,
-  GLSL3,
+  Material,
   Matrix4,
+  MeshDepthMaterial,
   NearestFilter,
   NoColorSpace,
   OrthographicCamera,
   PerspectiveCamera,
+  RedFormat,
   Scene,
   ShaderMaterial,
   type Object3D,
@@ -39,6 +42,8 @@ export interface StarMadeDirectionalShadowOptions {
   readonly lightDirection?: Vector3;
   /** Shadow map size in pixels. Default 1024. */
   readonly mapSize?: number;
+  /** Store only the sampled 32-bit red depth channel instead of RGBA32F. */
+  readonly singleChannelDepth?: boolean;
   /** Shadow strength (0..1). Default 0.35. */
   readonly strength?: number;
   /** Residual normalized-depth bias. Default 0.00001; receiver-plane correction handles slopes. */
@@ -71,8 +76,14 @@ export interface StarMadeDirectionalShadowOptions {
 }
 
 export interface StarMadeDirectionalShadowPipeline {
-  /** Render the shadow map into its render target. Call once per frame before main render. */
-  render(renderer: WebGLRenderer): void;
+  /**
+   * Render before the main pass. An optional caller-owned revision reuses the map
+   * until a caster transform, visibility, geometry, material, alpha frame, light
+   * camera or renderer context changes. Omit it for unconditional rendering.
+   */
+  render(renderer: WebGLRenderer, revision?: number): void;
+  /** Compile the depth programs for this target without drawing any casters. */
+  prepare(renderer: WebGLRenderer): Promise<void>;
   /** Apply shadow uniforms to a cube ShaderMaterial. */
   applyToCubeMaterial(material: ShaderMaterial): void;
   /** Apply shadow uniforms to all LOD ShaderMaterials in a scene graph. */
@@ -188,6 +199,7 @@ export function createStarMadeDirectionalShadowPipeline(
   function configureTexture(tex: Texture, name: string): void {
     // r164 WebGLArrayRenderTarget ignores the fourth constructor argument.
     tex.type = FloatType;
+    if (options.singleChannelDepth) tex.format = RedFormat;
     tex.name = name;
     tex.generateMipmaps = false;
     tex.minFilter = NearestFilter;
@@ -253,6 +265,9 @@ export function createStarMadeDirectionalShadowPipeline(
   let cachedMeshCount = 0;
   let cachedTriCount = 0;
   let boundRoots: readonly Object3D[] = [];
+  let drawnRevision: number | undefined;
+  let drawnRenderer: WebGLRenderer | undefined;
+  primaryRenderTarget.addEventListener("dispose", () => { drawnRevision = undefined; });
 
   function ensureCasterScene(splitIdx: number): Scene {
     if (!casterScenes[splitIdx]) {
@@ -283,9 +298,31 @@ export function createStarMadeDirectionalShadowPipeline(
     get casterMeshCount() { return cachedMeshCount; },
     get casterTriangleCount() { return cachedTriCount; },
 
-    render(renderer: WebGLRenderer) {
+    async prepare(renderer: WebGLRenderer): Promise<void> {
+      if (boundRoots.length === 0) return;
+      const previous = renderer.getRenderTarget();
+      const face = renderer.getActiveCubeFace();
+      const mip = renderer.getActiveMipmapLevel();
+      const xrEnabled = renderer.xr.enabled;
+      let compilation: Promise<Object3D>;
+      try {
+        renderer.xr.enabled = false;
+        // All cascades use the same material types and target format. Compile
+        // under the depth target, so the color-pass program key is not used.
+        renderer.setRenderTarget(primaryRenderTarget);
+        compilation = renderer.compileAsync(ensureCasterScene(0), camera);
+      } finally {
+        renderer.setRenderTarget(previous, face, mip);
+        renderer.xr.enabled = xrEnabled;
+      }
+      await compilation;
+    },
+
+    render(renderer: WebGLRenderer, revision?: number) {
       updateFarDistances();
       if (boundRoots.length === 0) { return; }
+      if (revision !== undefined && drawnRenderer === renderer && drawnRevision === revision) return;
+      drawnRevision = undefined;
       const prev = renderer.getRenderTarget();
       const prevFace = renderer.getActiveCubeFace();
       const prevMip = renderer.getActiveMipmapLevel();
@@ -294,28 +331,29 @@ export function createStarMadeDirectionalShadowPipeline(
       const prevAutoClear = renderer.autoClear;
       const prevXr = renderer.xr.enabled;
       renderer.xr.enabled = false;
-      renderer.autoClear = true;
+      renderer.autoClear = false;
 
       try {
-      for (let i = 0; i < splitCount; i++) {
-        const scene = ensureCasterScene(i);
-        const cam = splitCameras[i];
-        if (arrayRenderTarget) {
-          renderer.setRenderTarget(arrayRenderTarget, i);
-        } else {
-          renderer.setRenderTarget(primaryRenderTarget);
+        for (let i = 0; i < splitCount; i++) {
+          const scene = ensureCasterScene(i);
+          const cam = splitCameras[i];
+          if (arrayRenderTarget) {
+            renderer.setRenderTarget(arrayRenderTarget, i);
+          } else {
+            renderer.setRenderTarget(primaryRenderTarget);
+          }
+          renderer.setClearColor(0xffffff, 1);
+          renderer.clear();
+          renderer.render(scene, cam);
         }
-        renderer.setClearColor(0xffffff, 1);
-        renderer.clear();
-        renderer.render(scene, cam);
-      }
-
       } finally {
         renderer.setRenderTarget(prev, prevFace, prevMip);
         renderer.setClearColor(prevColor, prevAlpha);
         renderer.autoClear = prevAutoClear;
         renderer.xr.enabled = prevXr;
       }
+      drawnRenderer = renderer;
+      drawnRevision = revision;
     },
 
     applyToCubeMaterial(material: ShaderMaterial) {
@@ -329,6 +367,7 @@ export function createStarMadeDirectionalShadowPipeline(
     _bindRoots(roots: readonly Object3D[]) {
       // Rebinding also explicitly invalidates topology/material snapshots.
       boundRoots = [...new Set(roots)];
+      drawnRevision = undefined;
       casterScenes = Array(splitCount).fill(null);
       cachedMeshCount = 0;
       cachedTriCount = 0;
@@ -374,7 +413,7 @@ export function bindStarMadeDirectionalShadowRoots(
  * Nested LOD transforms and activation visibility are not frozen at bind time.
  */
 function syncCasterWorldTransform(source: Object3D, clone: Object3D, worldRoot = true): void {
-  source.updateWorldMatrix(true, false);
+  source.updateWorldMatrix(worldRoot, false);
   clone.matrixAutoUpdate = false;
   clone.matrix.copy(worldRoot ? source.matrixWorld : source.matrix);
   clone.matrixWorldNeedsUpdate = true;
@@ -412,23 +451,27 @@ function buildCubeDepthOptions(layers?: ReadonlyMap<number, Texture>): StarMadeC
   };
 }
 
-function createGenericShadowDepthMaterial(): ShaderMaterial {
-  return new ShaderMaterial({
-    name: "StarMadeGenericShadowDepthMaterial",
-    glslVersion: GLSL3,
+function createGenericShadowDepthMaterial(name = "StarMadeGenericShadowDepthMaterial"): MeshDepthMaterial {
+  const material = new MeshDepthMaterial({
+    name,
+    depthPacking: BasicDepthPacking,
     side: DoubleSide,
     depthTest: true,
-    depthWrite: true,
-    vertexShader: "void main(){\n\tgl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);\n}",
-    fragmentShader: "out vec4 starMadeFragColor;\nvoid main(){\n\tfloat d = gl_FragCoord.z;\n\tstarMadeFragColor = vec4(d, d, d, 1.0);\n}"
+    depthWrite: true
   });
+  // Use Three's vertex transforms and alpha tests with the increasing raw
+  // depth format expected by StarMade's comparison shader.
+  material.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace("vec3( 1.0 - fragCoordZ ), opacity", "vec3( gl_FragCoord.z ), 1.0");
+  };
+  return material;
 }
 
 type DepthMaterials = {
   readonly cube: ShaderMaterial;
   readonly cubeAlpha: ShaderMaterial;
   readonly lod: ShaderMaterial;
-  readonly generic: ShaderMaterial;
+  readonly generic: MeshDepthMaterial;
 };
 
 function buildCasterClone(root: Object3D, materials: DepthMaterials): Object3D {
@@ -438,49 +481,49 @@ function buildCasterClone(root: Object3D, materials: DepthMaterials): Object3D {
   clone.traverse((object) => {
     const candidate = object as Object3D & {
       isMesh?: boolean;
-      material?: unknown;
+      material?: Material | Material[];
     };
 
     if (!candidate.isMesh) {
       return;
     }
 
-    const mat = candidate.material;
-    const mats: unknown[] = Array.isArray(mat) ? mat : mat ? [mat] : [];
-    const first = mats.find((m) => m instanceof ShaderMaterial) as ShaderMaterial | undefined;
+    const material = candidate.material;
+    const sourceMaterials = Array.isArray(material) ? material : [material];
+    const depthMaterials = sourceMaterials.map((source) => {
+      if (source instanceof ShaderMaterial && source.name.startsWith("StarMadeCubeShaderMaterial")) {
+        // The CPU sphere cannot describe a packed cube's shader displacement.
+        candidate.frustumCulled = false;
+        return source.transparent ? materials.cubeAlpha : materials.cube;
+      }
+      const isLod = source instanceof ShaderMaterial && source.name.startsWith("StarMadeLodShaderMaterial");
+      if (isLod && source.alphaTest === 0) return materials.lod;
+      if (!source || (source.alphaTest === 0 && source.visible)) return materials.generic;
 
-    const isLod = first?.name.startsWith("StarMadeLodShaderMaterial") ?? false;
-    // Effect/outline ShaderMaterials use ordinary float positions, not packed
-    // integer ivert data. Routing every shader through cube depth causes invalid
-    // vertex bindings and silently missing casters in a mixed scene.
-    const isCube = first?.name.startsWith("StarMadeCubeShaderMaterial") ?? false;
-    const isCubeAlpha = isCube && first!.transparent;
-    // Packed cube vertices can move by the per-material chunk shift in GLSL.
-    // The shared geometry's CPU sphere cannot describe that displacement. Do
-    // not cull the depth snapshot against an unshifted sphere before its draw.
-    if (isCube) candidate.frustumCulled = false;
-
-    candidate.material = isLod
-      ? materials.lod
-      : isCubeAlpha
-        ? materials.cubeAlpha
-        : isCube
-          ? materials.cube
-          : materials.generic;
+      const mapped = source as Material & { map?: Texture | null; alphaMap?: Texture | null };
+      const depth = createGenericShadowDepthMaterial(materials.generic.name);
+      depth.visible = source.visible;
+      depth.alphaTest = source.alphaTest;
+      depth.map = isLod ? source.uniforms.mainTex.value : mapped.map ?? null;
+      depth.alphaMap = mapped.alphaMap ?? null;
+      depth.opacity = source.opacity;
+      return depth;
+    });
+    candidate.material = Array.isArray(material) ? depthMaterials : depthMaterials[0];
 
     // Casters share cached depth materials. Copy the live source frame before
     // each draw, not when the clone is constructed, so animated alpha masks and
     // different source-material clocks remain synchronized with the color pass.
-    const depthMaterial = candidate.material as ShaderMaterial;
-    candidate.onBeforeRender = () => {
-      if (depthMaterial.uniforms.animationTime) {
-        depthMaterial.uniforms.animationTime.value = first?.uniforms.animationTime?.value ?? 0;
+    candidate.onBeforeRender = (_renderer, _scene, _camera, _geometry, depthMaterial, group) => {
+      const source = sourceMaterials[(group as { materialIndex?: number } | null)?.materialIndex ?? 0];
+      if (depthMaterial instanceof ShaderMaterial && depthMaterial.uniforms.animationTime && source instanceof ShaderMaterial) {
+        depthMaterial.uniforms.animationTime.value = source.uniforms.animationTime?.value ?? 0;
         // Native cube-3rd.vsh and shadowcube.vsh both apply shift * 32 and
         // lodThreshold. Cached depth materials must follow each color draw;
         // otherwise a translated chunk casts a shadow at its unshifted origin.
-        const shift = first?.uniforms.shift?.value as Vector3 | undefined;
+        const shift = source.uniforms.shift?.value as Vector3 | undefined;
         depthMaterial.uniforms.shift.value.set(shift?.x ?? 0, shift?.y ?? 0, shift?.z ?? 0);
-        depthMaterial.uniforms.lodThreshold.value = first?.uniforms.lodThreshold?.value ?? 128;
+        depthMaterial.uniforms.lodThreshold.value = source.uniforms.lodThreshold?.value ?? 128;
         depthMaterial.uniformsNeedUpdate = true;
       }
     };
@@ -619,7 +662,7 @@ export function createStarMadePointLightShadowPipeline(
     cube: createStarMadeCubeShadowDepthMaterial(cubeDepthOpts),
     cubeAlpha: createStarMadeCubeShadowDepthMaterial({ ...cubeDepthOpts, alphaDiscard: true }),
     lod: createStarMadeLodShadowDepthMaterial(),
-    generic: createPointLightGenericShadowDepthMaterial()
+    generic: createGenericShadowDepthMaterial("StarMadePointLightGenericShadowDepthMaterial")
   };
 
   function buildShadowParams(overrideStrength?: number): StarMadeShadowParams {
@@ -661,7 +704,7 @@ export function createStarMadePointLightShadowPipeline(
       const prevXr = renderer.xr.enabled;
 
       renderer.xr.enabled = false;
-      renderer.autoClear = true;
+      renderer.autoClear = false;
 
       try {
       for (const caster of liveCasters) {
@@ -690,8 +733,7 @@ export function createStarMadePointLightShadowPipeline(
       const clones = sourceEntries.map((entry) => {
         // Object3D.clone() does not copy per-draw callbacks. Build each source's
         // caster from the live object so its animation hook is retained.
-        const clone = buildPointLightCasterClone(root, depthMaterials.cube, depthMaterials);
-        syncCasterWorldTransform(root, clone);
+        const clone = buildCasterClone(root, depthMaterials);
         entry.scene.add(clone);
         return clone;
       });
@@ -740,18 +782,6 @@ function buildPointLightCubeDepthOptions(layers?: ReadonlyMap<number, Texture>):
   };
 }
 
-function createPointLightGenericShadowDepthMaterial(): ShaderMaterial {
-  return new ShaderMaterial({
-    name: "StarMadePointLightGenericShadowDepthMaterial",
-    glslVersion: GLSL3,
-    side: DoubleSide,
-    depthTest: true,
-    depthWrite: true,
-    vertexShader: "void main(){\n\tgl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);\n}",
-    fragmentShader: "out vec4 starMadeFragColor;\nvoid main(){\n\tfloat d = gl_FragCoord.z;\n\tstarMadeFragColor = vec4(d, d, d, 1.0);\n}"
-  });
-}
-
 function configurePointLightShadowTexture(texture: Texture, name: string): void {
   // Three r164 array targets do not forward constructor texture options.
   texture.type = FloatType;
@@ -762,12 +792,4 @@ function configurePointLightShadowTexture(texture: Texture, name: string): void 
   texture.wrapT = ClampToEdgeWrapping;
   texture.generateMipmaps = false;
   texture.colorSpace = NoColorSpace;
-}
-
-function buildPointLightCasterClone(
-  root: Object3D,
-  _defaultMat: ShaderMaterial,
-  materials: { readonly lod: ShaderMaterial; readonly cube: ShaderMaterial; readonly cubeAlpha: ShaderMaterial; readonly generic: ShaderMaterial }
-): Object3D {
-  return buildCasterClone(root, materials);
 }

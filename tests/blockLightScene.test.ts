@@ -114,6 +114,18 @@ describe("StarMade segment block-light scene", () => {
     expect(scene.lightSourceTypes).toEqual([]);
   });
 
+  it("lets the host supply opaque LOD geometry without replacing unrelated voxel defaults", () => {
+    const segments = [makeSegment([{ x: 16, y: 16, z: 16, type: 1 }, { x: 17, y: 16, z: 16, type: 2 }])];
+    const open = [] as const;
+    const scene = createStarMadeSegmentBlockLightScene({
+      entities: [{segments}], blockDefinitions,
+      modelOcclusion: ({blockDefinition}) => blockDefinition.id === 1 ? open : undefined
+    });
+    expect(scene.volume.solids[0].occlusionTriangles).toBe(open);
+    expect(scene.volume.solids[0].rayPassable).toBe(false);
+    expect(scene.volume.solids[1].occlusionTriangles).toBeUndefined();
+  });
+
   it("ignores missing and unknown blocks and defaults unspecified light activation to on", () => {
     const blocks: SegmentBlockDataLike[] = [];
     blocks[1] = { type: 999, hp: 127, orientation: 0, active: true };

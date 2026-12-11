@@ -3,6 +3,8 @@ import {
   Float32BufferAttribute,
   FrontSide,
   Group,
+  Matrix3,
+  Matrix4,
   Mesh,
   ShaderMaterial,
   Vector3,
@@ -17,9 +19,11 @@ import {
 } from "./blockLightScene.js";
 import {
   computeStarMadeLodBlockLightFromVolume,
+  createStarMadeSurfaceLightSampler,
   withStarMadeLodSunOcclusionFloor,
   type StarMadeBlockLightVolume,
-  type StarMadeGridPoint3
+  type StarMadeGridPoint3,
+  type StarMadeLightOcclusionTriangle
 } from "./blockLighting.js";
 import { getStarMadeLodOrientationQuaternion } from "./orientation.js";
 import { type StarMadeLodModelDefinition, type StarMadeLodModelReference } from "./lodModels.js";
@@ -71,11 +75,49 @@ export interface StarMadeLodInstanceOptions {
   readonly sunOcclusionFloor?: number;
   /** Scene sun for material lighting. */
   readonly sun?: StarMadeSceneSunOptions;
+  /** Direct local light evaluated at each rendered vertex. Reuse the sampler for all models in the volume. */
+  readonly surfaceLight?: ReturnType<typeof createStarMadeSurfaceLightSampler>;
 }
 
 export interface StarMadeLodPrototypeLoadResult {
   readonly prototypes: ReadonlyMap<string, Object3D>;
   readonly missing: readonly string[];
+}
+
+/** Cache oriented model geometry for use as a voxel light occluder. */
+export function createStarMadeLodOcclusionResolver(prototypes: ReadonlyMap<string, Object3D>) {
+  const cache = new Map<string, readonly StarMadeLightOcclusionTriangle[]>();
+  return (entry: StarMadeLodBlockInstance): readonly StarMadeLightOcclusionTriangle[] | undefined => {
+    const block = entry.blockDefinition;
+    const prototype = prototypes.get(entry.modelReference.name);
+    if (!prototype || !block.lodCollisionPhysical || block.lightSource || block.transparent) return undefined;
+    const key = JSON.stringify([entry.modelReference.name, block.blockStyle, entry.block.orientation]);
+    const cached = cache.get(key);
+    if (cached) return cached;
+    const triangles: StarMadeLightOcclusionTriangle[] = [];
+    const matrix = new Matrix4().makeRotationFromQuaternion(getStarMadeLodOrientationQuaternion(entry.block.orientation, block.blockStyle));
+    const transform = new Matrix4(), vertex = new Vector3();
+    prototype.updateMatrixWorld(true);
+    prototype.traverseVisible(object => {
+      if (!(object instanceof Mesh)) return;
+      const positions = object.geometry.getAttribute("position");
+      if (!positions) return;
+      const indices = object.geometry.getIndex();
+      const materials = Array.isArray(object.material) ? object.material : [object.material];
+      const groups = Array.isArray(object.material) ? object.geometry.groups : [{ start: 0, count: indices?.count ?? positions.count, materialIndex: 0 }];
+      transform.multiplyMatrices(matrix, object.matrixWorld);
+      for (const {start, count, materialIndex} of groups) {
+        const material = materials[materialIndex ?? 0];
+        if (!material?.visible || material.transparent || material.alphaTest > 0) continue;
+        for (let i = start; i + 2 < start + count; i += 3) {
+          const point = (index: number) => vertex.fromBufferAttribute(positions, indices ? indices.getX(index) : index).applyMatrix4(transform).toArray();
+          triangles.push([point(i), point(i + 1), point(i + 2)]);
+        }
+      }
+    });
+    cache.set(key, triangles);
+    return triangles;
+  };
 }
 
 export interface StarMadeLodInstanceStats {
@@ -202,11 +244,12 @@ function missingStarMadeLodModelReference(blockDefinition: BlockDefinition, acti
 
 /**
  * Loads and prepares LOD prototype Object3Ds for a set of block instances.
- * Deduplicates by modelReference.name — each distinct model is loaded once.
+ * Deduplicates asset requests. Pass the same pending map for a streamed scene.
  * Returns the map of prototypes and any model names that failed to load.
  */
 export async function loadStarMadeLodPrototypes(
-  entries: readonly StarMadeLodBlockInstance[]
+  entries: readonly StarMadeLodBlockInstance[],
+  pending = new Map<string, Promise<Object3D>>()
 ): Promise<StarMadeLodPrototypeLoadResult> {
   const references = new Map<string, StarMadeLodModelReference>();
   const missing = new Set<string>();
@@ -223,9 +266,17 @@ export async function loadStarMadeLodPrototypes(
   const loaded = await Promise.all(
     [...references.values()].map(async (reference) => {
       try {
-        const raw = await loadStarMadeLodModel(reference);
-        await waitForStarMadeLodTextures(raw);
-        const prepared = prepareStarMadeLodObject(raw);
+        const key = JSON.stringify([reference.sceneUrl, reference.texturePath]);
+        let task = pending.get(key);
+        if (!task) {
+          task = (async () => {
+            const raw = await loadStarMadeLodModel(reference);
+            await waitForStarMadeLodTextures(raw);
+            return prepareStarMadeLodObject(raw);
+          })();
+          pending.set(key, task);
+        }
+        const prepared = await task;
         return [reference.name, prepared] as const;
       } catch (error) {
         console.warn("[StarMade-3D] LOD prototype load failed:", reference.name, error);
@@ -297,6 +348,44 @@ export function createStarMadeLodInstance(
     getStarMadeLodOrientationQuaternion(entry.block.orientation, entry.blockDefinition.blockStyle)
   );
   target.add(object);
+  if (options.surfaceLight) {
+    // Sample in the volume's axes. The host can translate the rendered scene
+    // afterwards without moving its lighting relative to the model.
+    target.updateMatrixWorld(true);
+    const normalMatrix = new Matrix3(), point = new Vector3(), normal = new Vector3();
+    const shift = new Vector3(...gridPosition).sub(target.position);
+    const sample = options.surfaceLight;
+    object.traverse(child => {
+      if (!(child instanceof Mesh)) return;
+      const positions = child.geometry.getAttribute("position"), normals = child.geometry.getAttribute("normal");
+      if (!positions || !normals) return;
+      const geometry = child.geometry.clone();
+      const colors = new Float32Array(positions.count * 3);
+      const byVertex = new Map<string, ReturnType<typeof sample>>();
+      normalMatrix.getNormalMatrix(child.matrixWorld);
+      for (let i = 0; i < positions.count; i++) {
+        point.fromBufferAttribute(positions, i);
+        normal.fromBufferAttribute(normals, i);
+        // Ogre meshes repeat positions at triangle and UV seams. A different
+        // normal still needs its own visibility and lighting evaluation.
+        const key = `${point.x},${point.y},${point.z},${normal.x},${normal.y},${normal.z}`;
+        let rgb = byVertex.get(key);
+        if (!rgb) {
+          point.applyMatrix4(child.matrixWorld).add(shift);
+          normal.applyNormalMatrix(normalMatrix);
+          rgb = sample(point.toArray(), normal.toArray(), gridPosition);
+          byVertex.set(key, rgb);
+        }
+        colors.set(rgb, i * 3);
+      }
+      geometry.setAttribute("starMadeLodSurfaceLight", new BufferAttribute(colors, 3));
+      child.geometry = geometry;
+      for (const material of collectStarMadeLodShaderMaterials(child)) {
+        const useSurface = material.uniforms.starMadeLodUseSurfaceLight;
+        if (useSurface) useSurface.value = true;
+      }
+    });
+  }
 
   return target;
 }
@@ -419,6 +508,7 @@ type LodMaterialMap = {
   map?: Texture | null;
   emissiveMap?: Texture | null;
   normalMap?: Texture | null;
+  alphaTest?: number;
 };
 
 function convertLodObjectMaterials(root: Object3D, sun?: StarMadeSceneSunOptions): void {
@@ -449,6 +539,7 @@ function convertLodObjectMaterials(root: Object3D, sun?: StarMadeSceneSunOptions
         emissiveTexture,
         normalTexture,
         emissiveOn: hasEmissiveTexture,
+        alphaTest: mapped.alphaTest,
         blended: false,
         sun
       }) as ShaderMaterial & { userData: Record<string, unknown> };

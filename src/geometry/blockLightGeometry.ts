@@ -1,8 +1,9 @@
-import { BufferAttribute, BufferGeometry, IntType } from "three";
+import { BufferAttribute, BufferGeometry, DataTexture, IntType, LinearFilter, RGBAFormat } from "three";
 import {
   getStarMadeBlockLightFaceLight,
   getStarMadeBlockLightFaceVertexLights,
   getStarMadeBlockLightShapeFaceVertexLight,
+  type createStarMadeSurfaceLightSampler,
   type StarMadeBlockLightVolume,
   type StarMadeGridPoint3
 } from "../starmade/blockLighting.js";
@@ -40,6 +41,91 @@ export interface StarMadeBlockLightGeometryOptions {
    * Prevents fully-dark faces even with zero block-light. Default 0.
    */
   readonly occlusionFloor?: number;
+  /** Direct light at vertices of recessed and angled faces. */
+  readonly surfaceLight?: ReturnType<typeof createStarMadeSurfaceLightSampler>;
+  /** Clear baked vertex RGB where a separate face atlas provides local light. */
+  readonly faceLightAtlas?: boolean;
+}
+
+/** Bake the local contribution inside each face without changing the solid mesh. */
+export function bakeStarMadeFaceLighting(
+  geometry: BufferGeometry,
+  worldOffset: StarMadeGridPoint3,
+  options: Pick<StarMadeBlockLightGeometryOptions, "volume" | "volumeShift"> & {
+    readonly sample: NonNullable<StarMadeBlockLightGeometryOptions["surfaceLight"]>;
+    readonly refine?: (grid: StarMadeGridPoint3) => boolean;
+  }
+): DataTexture {
+  const positions = geometry.getAttribute("position");
+  const encoded = geometry.getAttribute(STARMADE_ENCODED_CUBE_VERTEX_ATTRIBUTE);
+  const faces = (geometry.userData as StarMadeEncodedCubeGeometryUserData).starMadeShapeFaces;
+  if (!positions || !encoded || !faces) throw new Error("Face lighting requires encoded block geometry with face metadata");
+  const resolution = 16;
+  const columns = 128;
+  const stride = columns * resolution;
+  const coordinates = new Float32Array(positions.count * 2);
+  const mask = new Uint8Array(positions.count);
+  const sources = options.volume.sources.map(source => source.position ?? [source.grid[0], 1, source.grid[1]]);
+  const lightRadius = 5; // Four-block range plus the distance from a cell center to its surface.
+  const nearby = new Set(sources.flatMap(([x,y,z]) => {
+    const cells: string[] = [];
+    for (let dz = -lightRadius; dz <= lightRadius; dz++) for (let dy = -lightRadius; dy <= lightRadius; dy++) for (let dx = -lightRadius; dx <= lightRadius; dx++) {
+      if (dx * dx + dy * dy + dz * dz < lightRadius ** 2) cells.push(`${Math.round(x) + dx},${Math.round(y) + dy},${Math.round(z) + dz}`);
+    }
+    return cells;
+  }));
+  const sampleFaces: { grid: StarMadeGridPoint3; normal: StarMadeGridPoint3; corners: StarMadeGridPoint3[]; vertex: number }[] = [];
+  for (let faceIndex = 0; faceIndex < faces.length; faceIndex++) {
+    const face = faces[faceIndex];
+    if (!face.surface) continue;
+    const vertex = faceIndex * 4;
+    const local = decodeEncodedCubeLocalPosition(encoded.getX(vertex));
+    const grid = local.map((value, axis) => Math.round(value + worldOffset[axis] + options.volumeShift[axis])) as [number, number, number];
+    if (!nearby.has(grid.join(",")) || options.refine?.(grid) === false) continue;
+    const corners = face.vertices.map(([x, y, z]) => [grid[0] + x * .5, grid[1] + y * .5, grid[2] + z * .5] as const);
+    sampleFaces.push({grid, normal: face.normal, corners, vertex});
+  }
+  const height = Math.ceil((sampleFaces.length + 1) / columns) * resolution;
+  const bytes = new Uint8Array(stride * height * 4);
+  const weights = new Float64Array(resolution * resolution * 4);
+  for (let py = 0; py < resolution; py++) for (let px = 0; px < resolution; px++) {
+    const u = (px + .5) / resolution, v = (py + .5) / resolution;
+    weights.set([1 - Math.max(u, v), Math.max(u - v, 0), Math.min(u, v), Math.max(v - u, 0)], (py * resolution + px) * 4);
+  }
+  for (const [index, {grid, normal, corners, vertex}] of sampleFaces.entries()) {
+    const tile = index + 1;
+    const x = (tile % columns) * resolution, y = Math.floor(tile / columns) * resolution;
+    const [a, b, c, d] = corners;
+    const point: [number, number, number] = [0, 0, 0];
+    const [nx, ny, nz] = normal;
+    // All four corners share the face plane. If every emitter lies entirely
+    // behind it, the refined face is dark without any ray traversal.
+    const maxSourceExtent = (Math.abs(nx) + Math.abs(ny) + Math.abs(nz)) * .5;
+    const canReceive = sources.some(([sx, sy, sz]) =>
+      (sx - grid[0]) ** 2 + (sy - grid[1]) ** 2 + (sz - grid[2]) ** 2 < lightRadius ** 2 &&
+      (sx - a[0]) * nx + (sy - a[1]) * ny + (sz - a[2]) * nz > -maxSourceExtent);
+    for (let py = 0; canReceive && py < resolution; py++) for (let px = 0; px < resolution; px++) {
+      // The geometric diagonal is 0–2, including for triangle faces stored as quads.
+      const sample = (py * resolution + px) * 4;
+      for (let axis = 0; axis < 3; axis++) point[axis] = a[axis] * weights[sample] + b[axis] * weights[sample + 1] +
+        c[axis] * weights[sample + 2] + d[axis] * weights[sample + 3];
+      const rgb = options.sample(point, normal, grid);
+      const pixel = ((y + py) * stride + x + px) * 4;
+      for (let channel = 0; channel < 3; channel++) bytes[pixel + channel] = Math.round(Math.min(1, Math.max(0, rgb[channel])) * 255);
+    }
+    // Sample within the tile even at a vertex. Adjacent atlas tiles are unrelated.
+    coordinates.set([
+      (x + .5) / stride, (y + .5) / height, (x + resolution - .5) / stride, (y + .5) / height,
+      (x + resolution - .5) / stride, (y + resolution - .5) / height, (x + .5) / stride, (y + resolution - .5) / height
+    ], vertex * 2);
+    mask.fill(1, vertex, vertex + 4);
+  }
+  geometry.setAttribute("starMadeFaceLightUv", new BufferAttribute(coordinates, 2));
+  geometry.setAttribute("starMadeFaceLightMask", new BufferAttribute(mask, 1));
+  const texture = new DataTexture(bytes, stride, height, RGBAFormat);
+  texture.minFilter = texture.magFilter = LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
 }
 
 export interface StarMadeBlockLightGeometryResult {
@@ -84,6 +170,7 @@ export function applyStarMadeBlockLightToEncodedCubeGeometry(
   const nextEncoded = new Int32Array(encoded.array as Int32Array);
   const totalFaceCount = Math.floor(encoded.count / 4);
   const { volume, volumeShift, castBoost = 1, occlusionFloor = 0 } = options;
+  const faceLightMask = options.faceLightAtlas ? geometry.getAttribute("starMadeFaceLightMask") : undefined;
 
   const userData = geometry.userData as StarMadeEncodedCubeGeometryUserData;
   const faceSourceSides = userData.starMadeFaceSourceSides;
@@ -150,11 +237,16 @@ export function applyStarMadeBlockLightToEncodedCubeGeometry(
         shapeFaces?.[faceGroup] ?? faceIndex
       ) ?? faceVertexLights[vertexOffset];
 
-      const light = vertexLight
+      const shape = shapeFaces?.[faceGroup];
+      const refined = faceLightMask?.getX(vertexIndex);
+      const direct = !refined && options.surfaceLight && shape?.surface && shape.fullAxisSide === null
+        ? options.surfaceLight([vertexGridPos[0] * .5, vertexGridPos[1] * .5, vertexGridPos[2] * .5], shape.normal, gridPosition)
+        : vertexLight;
+      const light = refined ? [0, 0, 0] as const : direct
         ? ([
-            normalizeBlockLightChannel(vertexLight[0], castBoost),
-            normalizeBlockLightChannel(vertexLight[1], castBoost),
-            normalizeBlockLightChannel(vertexLight[2], castBoost)
+            normalizeBlockLightChannel(direct[0], castBoost),
+            normalizeBlockLightChannel(direct[1], castBoost),
+            normalizeBlockLightChannel(direct[2], castBoost)
           ] as const)
         : faceLight;
       const occlusion = vertexLight ? Math.max(vertexLight[3] * STARMADE_OCCLUSION_LIGHT_SCALE, occlusionFloor) : faceOcclusion;

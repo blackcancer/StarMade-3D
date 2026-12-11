@@ -1,7 +1,7 @@
 import { inspectionBlueprintEntities, type InspectionBlueprintEntityLike, type InspectionBlueprintNode } from './blueprint.js';
 import { STARMADE_SEGMENT_BLOCK_COUNT, type SegmentBlockDataLike, type SegmentDataLike } from '../starmade/segmentData.js';
 
-/** Structural Decoder 2.1 contract: no Node.js dependency in the browser package. */
+/** Structural Decoder stream contract that also works in the browser. */
 export interface StarMadeStreamEntity extends Omit<InspectionBlueprintEntityLike, 'segments' | 'children'> {
   readonly kind: 'entity';
   readonly path: string;

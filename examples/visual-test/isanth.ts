@@ -6,20 +6,24 @@ import { loadStarMadeShaderSources } from '../../src/shaders/sources.js';
 import {
   Box3,
   Color,
+  ImageBitmapLoader,
   FrontSide,
   Group,
   Mesh,
   NoColorSpace,
+  type Object3D,
   PerspectiveCamera,
   Scene,
   ShaderMaterial,
   Texture,
+  TextureLoader,
   Vector3,
   WebGLRenderer
 } from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { createStarMadeEncodedSegmentGeometryBatches } from "../../src/geometry/segment";
-import { applyStarMadeBlockLightToEncodedCubeGeometry } from "../../src/geometry/blockLightGeometry";
+import { applyStarMadeBlockLightToEncodedCubeGeometry, bakeStarMadeFaceLighting } from "../../src/geometry/blockLightGeometry";
+import { STARMADE_ENCODED_CUBE_ANIMATION_BIT, STARMADE_ENCODED_CUBE_INTEGER_VERTEX_ATTRIBUTE } from "../../src/geometry/starmadeEncodedCube";
 import {
 } from "../../src/geometry/starmadeEncodedCube";
 import {
@@ -34,6 +38,7 @@ import {
   createStarMadeSegmentBlockLightScene,
   type StarMadeSegmentBlockLightScene
 } from "../../src/starmade/blockLightScene";
+import { createStarMadeSurfaceLightSampler, type StarMadeSurfaceLightOptions } from "../../src/starmade/blockLighting";
 import {
   createStarMadeLodModelRegistry,
   parseStarMadeLodModelDefinitions
@@ -41,6 +46,7 @@ import {
 import {
   collectStarMadeLodBlockInstances,
   loadStarMadeLodPrototypes,
+  createStarMadeLodOcclusionResolver,
   addStarMadeLodInstances,
   starMadeSegmentBlockInstanceKey
 } from "../../src/starmade/lodInstancing";
@@ -272,7 +278,6 @@ interface IsanthSceneSunDiagnostic {
 const STARMADE_MAIN_CONFIG_URL = "/starmade-assets/config/mainConfig.xml";
 const STARMADE_LOD_MODEL_BASE_URL = "/starmade-assets/models/lod";
 const ISANTH_BLOCK_LIGHT_RAY_COUNT = 128;
-const ISANTH_BLOCK_LIGHT_CAST_BOOST = 1.0; // gather is now normalized by rayCount in the volume
 // Preview fixture only: use the actual sector position for native image comparisons.
 const ISANTH_PREVIEW_SUN_POSITION = new Vector3(450, 900, 0);
 const ISANTH_STARMADE_DEFAULT_SUN_DIRECTION = ISANTH_PREVIEW_SUN_POSITION.clone().normalize();
@@ -304,23 +309,59 @@ controls.dampingFactor = 0.08;
 controls.minDistance = 4;
 controls.maxDistance = 260;
 
-const fastPreview = await loadBlueprintLodPreview(renderer,scene,camera,controls).catch(error=>{console.warn('LOD preview unavailable',error);return undefined;});
-await loadStarMadeShaderSources('/starmade-assets/shaders.json');
 const sceneSun = createIsanthSceneSun();
+const coldStartOptions = new URLSearchParams(location.search);
 
-const [texturePack, decoderBlocks, mainConfigXml] = await Promise.all([
+/** Prepare decoded atlas pixels before their first WebGL upload. */
+class IsanthAtlasLoader extends TextureLoader {
+  private readonly bitmapLoader = new ImageBitmapLoader().setOptions({
+    imageOrientation: "from-image",
+    premultiplyAlpha: "none"
+  });
+
+  override load(url: string, onLoad?: (texture: Texture) => void, onProgress?: (event: ProgressEvent) => void,
+    onError?: (error: unknown) => void): Texture {
+    const texture = new Texture();
+    const request = new URL(url, location.href);
+    if (coldStartOptions.get("atlasTransfer") !== "png") request.searchParams.set("atlasTransfer", "webp");
+    this.bitmapLoader.load(request.href, bitmap => {
+      texture.image = bitmap;
+      texture.addEventListener("dispose", () => bitmap.close());
+      onLoad?.(texture);
+    }, onProgress, () => {
+      // Keep the existing browser decode path for formats the bitmap loader
+      // cannot decode. The same file is used in both paths.
+      super.load(url, onLoad, onProgress, onError);
+    });
+    return texture;
+  }
+}
+const preview = loadBlueprintLodPreview(renderer, scene, camera, controls).catch(error => {
+  console.warn('LOD preview unavailable', error);
+  return undefined;
+});
+
+const [fastPreview, , texturePack, decoderBlocks, mainConfigXml] = await Promise.all([
+  preview,
+  loadStarMadeShaderSources('/starmade-assets/shaders.json'),
   loadStarMadeCubeTexturePack({
     baseUrl: "/starmade-assets/textures/block",
     customBaseUrl: "/starmade-assets/custom-block-textures",
     pack: "Default",
     tileSize: 256,
+    parallel: coldStartOptions.get("atlasOrder") !== "serial",
+    textureLoader: coldStartOptions.get("atlasDecode") !== "image" && typeof createImageBitmap === "function"
+      ? new IsanthAtlasLoader() : undefined,
     includeCustom: true,
     includeNormals: true
   }),
-  fetchJson<BlockConfigPayload>("/starmade-assets/config/block-config.json"),
+  // The host may parse a cold catalogue synchronously. Let the cached ship
+  // render before sending that request, while the other assets download.
+  preview.then(() => fetchJson<BlockConfigPayload>("/starmade-assets/config/block-config.json")),
   fetchText(STARMADE_MAIN_CONFIG_URL)
 ]);
 const material = createStarMadeCubeShaderMaterial({
+  faceLightAtlas: true,
   textureLayers: texturePack.layers,
   normalTextureLayers: texturePack.normalLayers,
   overlayMap: texturePack.overlay,
@@ -328,6 +369,7 @@ const material = createStarMadeCubeShaderMaterial({
   lightPosition: sceneSun.position.clone()
 });
 const transparentMaterial = createStarMadeCubeShaderMaterial({
+  faceLightAtlas: true,
   textureLayers: texturePack.layers,
   normalTextureLayers: texturePack.normalLayers,
   overlayMap: texturePack.overlay,
@@ -350,6 +392,15 @@ loadingStatus.style.cssText = 'position:fixed;left:16px;top:16px;color:white;bac
 loadingStatus.textContent = 'Chargement du vaisseau…';
 document.body.append(loadingStatus);
 const loadingMeshes = new Map<string, Mesh[]>();
+const fineLightTextures = new Set<Texture>();
+const pendingLodPrototypes = new Map<string, Promise<Object3D>>();
+const prefetchLods = ({name, offset, segments}: SceneEntity): void => {
+  const entries = collectStarMadeLodBlockInstances({
+    entities: [{name, offset, segments}], blockDefinitions,
+    registry: lodModelRegistry, modelBaseUrl: STARMADE_LOD_MODEL_BASE_URL
+  });
+  void loadStarMadeLodPrototypes(entries, pendingLodPrototypes);
+};
 const loadStart = performance.now();
 let firstVisibleMs: number | undefined;
 const shaderPreparation = {
@@ -359,8 +410,10 @@ const shaderPreparation = {
   textureWarmupEnabled: new URLSearchParams(location.search).get('textureWarmup') !== '0',
   textureInitCallsMs: [] as number[],
   textureSizes: [] as { width: number; height: number }[],
+  faceLightAtlasUploadMs: 0,
   firstPreviewRenderCallMs: 0,
   firstFinalShadowCallMs: 0,
+  shadowPrepareMs: 0,
   firstFinalRenderCallMs: 0,
   previewMainThreadMaxGapMs: 0
 };
@@ -383,9 +436,17 @@ async function prepareShaders(name: string): Promise<void> {
   shaderPreparation.phases.push({ name, launchMs: launched - start, waitMs: finished - launched, totalMs: finished - start, programs: renderer.info.programs?.length ?? 0 });
 }
 (window as unknown as { __STARMADE_SHADER_PREPARATION__: unknown }).__STARMADE_SHADER_PREPARATION__ = shaderPreparation;
+const previewDirty = new Set<string>();
+let lastPreviewDraw = 0;
 const smd3 = await loadStreamingBlueprint('/starmade-assets/blueprints/isanth.stream', loadingAbort.signal, async (node, incoming) => {
+  prefetchLods({name: node.name, offset: node.offset, segments: [incoming]});
+  previewDirty.add(`${node.id}:${incoming.x}:${incoming.y}:${incoming.z}`);
+  // The decoder can deliver several segments in the same frame. Keep the
+  // first preview immediate and avoid redrawing work the viewer cannot see.
+  if (firstVisibleMs !== undefined && performance.now() - lastPreviewDraw < 64) return;
   // Rebuild only the new segment and touching neighbours: remove temporary boundary faces.
-  for (const segment of node.segments.filter(s => Math.abs(s.x - incoming.x) + Math.abs(s.y - incoming.y) + Math.abs(s.z - incoming.z) <= 32)) {
+  const dirty = node.segments.filter(s => previewDirty.has(`${node.id}:${s.x}:${s.y}:${s.z}`));
+  for (const segment of node.segments.filter(s => dirty.some(d => Math.abs(s.x - d.x) + Math.abs(s.y - d.y) + Math.abs(s.z - d.z) <= 32))) {
     const key = `${node.id}:${segment.x},${segment.y},${segment.z}`;
     loadingMeshes.get(key)?.forEach(mesh => { loadingRoot.remove(mesh); mesh.geometry.dispose(); });
     const batches = createStarMadeEncodedSegmentGeometryBatches({ segment, neighborSegments: node.segments, blockDefinitions, starMadeAtlasLayout: texturePack.layout });
@@ -393,6 +454,7 @@ const smd3 = await loadStreamingBlueprint('/starmade-assets/blueprints/isanth.st
     meshes.forEach(mesh => { mesh.position.set(...node.offset); loadingRoot.add(mesh); });
     loadingMeshes.set(key, meshes);
   }
+  for (const segment of dirty) previewDirty.delete(`${node.id}:${segment.x}:${segment.y}:${segment.z}`);
   loadingRoot.position.set(0, 0, 0);
   const bounds = new Box3().setFromObject(loadingRoot), center = bounds.getCenter(new Vector3());
   loadingRoot.position.sub(center);
@@ -414,14 +476,17 @@ const smd3 = await loadStreamingBlueprint('/starmade-assets/blueprints/isanth.st
         const start = performance.now();
         renderer.initTexture(texture);
         shaderPreparation.textureInitCallsMs.push(performance.now() - start);
-        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        // Yield without waiting for a refresh after every synchronous upload.
+        // This leaves time for incoming segments and model downloads.
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
       }
     }
   }
   const renderStart = performance.now();
   fastPreview?.dispose();
   renderer.render(scene, camera);
-  if (firstVisibleMs === undefined) shaderPreparation.firstPreviewRenderCallMs = performance.now() - renderStart;
+  lastPreviewDraw = performance.now();
+  if (firstVisibleMs === undefined) shaderPreparation.firstPreviewRenderCallMs = lastPreviewDraw - renderStart;
   firstVisibleMs ??= performance.now() - loadStart;
   loadingStatus.textContent = `Chargement progressif : ${loadingMeshes.size} segments — éclairage final en préparation`;
   await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
@@ -435,11 +500,6 @@ const smd3 = await loadStreamingBlueprint('/starmade-assets/blueprints/isanth.st
 });
 (window as unknown as { __STARMADE_STREAMING__: unknown }).__STARMADE_STREAMING__ = { ...smd3.streaming, firstVisibleMs };
 const sceneEntities = createSceneEntities(smd3);
-const isanthBlockLight = createStarMadeSegmentBlockLightScene({
-  entities: sceneEntities,
-  blockDefinitions,
-  rayCount: ISANTH_BLOCK_LIGHT_RAY_COUNT
-});
 const allSegments = sceneEntities.flatMap((entity) => entity.segments);
 const segmentLodBlocks = collectStarMadeLodBlockInstances({
   entities: sceneEntities,
@@ -447,7 +507,33 @@ const segmentLodBlocks = collectStarMadeLodBlockInstances({
   registry: lodModelRegistry,
   modelBaseUrl: STARMADE_LOD_MODEL_BASE_URL
 });
-const lodPrototypeResult = await loadStarMadeLodPrototypes(segmentLodBlocks);
+const lodPrototypeResult = await loadStarMadeLodPrototypes(segmentLodBlocks, pendingLodPrototypes);
+const lodByBlock = new Map(segmentLodBlocks.map((entry) => [entry.key, entry]));
+const resolveModelOcclusion = createStarMadeLodOcclusionResolver(lodPrototypeResult.prototypes);
+const isanthBlockLight = createStarMadeSegmentBlockLightScene({
+  entities: sceneEntities,
+  blockDefinitions,
+  rayCount: ISANTH_BLOCK_LIGHT_RAY_COUNT,
+  modelOcclusion: ({entityName, segment, blockIndex}) => {
+    const lod = lodByBlock.get(starMadeSegmentBlockInstanceKey(entityName, segment, blockIndex));
+    return lod && resolveModelOcclusion(lod);
+  }
+});
+const crystalCells = new Set(isanthBlockLight.occupied.filter(block => block.blockDefinition.name === "Ice Crystal")
+  .map(block => block.gridPosition.join(",")));
+const emissionPoints: NonNullable<StarMadeSurfaceLightOptions["emissionPoints"]> = source => source.position && crystalCells.has(source.position.join(","))
+  ? [[.3,.3,.3],[-.3,-.3,.3],[-.3,.3,-.3],[.3,-.3,-.3]] : [[0,0,0]];
+const surfaceLight = createStarMadeSurfaceLightSampler(isanthBlockLight.volume, { bounceAlbedo: 0.65, emissionPoints });
+const directSurfaceLight = createStarMadeSurfaceLightSampler(isanthBlockLight.volume, { emissionPoints });
+const detailedLightCells = new Set<string>();
+for (const {blockDefinition, gridPosition: [x,y,z]} of isanthBlockLight.occupied) {
+  if (!blockDefinition.slab && !/^Grate/.test(blockDefinition.lodShape)) continue;
+  for (let dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+    detailedLightCells.add(`${x + dx},${y + dy},${z + dz}`);
+  }
+}
+const emitterCells = new Set(isanthBlockLight.occupied.filter(block => block.blockDefinition.lightSource)
+  .map(block => block.gridPosition.join(",")));
 const renderedLodBlockKeys = new Set(
   segmentLodBlocks
     .filter((entry) => lodPrototypeResult.prototypes.has(entry.modelReference.name))
@@ -461,6 +547,7 @@ let opaqueSegmentMeshCount = 0;
 let transparentSegmentMeshCount = 0;
 let totalCulledBlocks = 0;
 let totalLodHiddenBlocks = 0;
+let shadowHasAnimatedAlpha = false;
 const opaqueSegmentDrawBucketCounts = createDrawBucketCounts();
 const transparentSegmentDrawBucketCounts = createDrawBucketCounts();
 
@@ -497,21 +584,38 @@ for (const entity of sceneEntities) {
         continue;
       }
 
+      const faceLightMap = bakeStarMadeFaceLighting(batch.geometry, blockLightOrigin, {
+        volume: isanthBlockLight.volume, volumeShift: isanthBlockLight.shift,
+        sample: directSurfaceLight,
+        refine: (grid) => detailedLightCells.has(grid.join(",")) && !emitterCells.has(grid.join(","))
+      });
+      fineLightTextures.add(faceLightMap);
       applyStarMadeBlockLightToEncodedCubeGeometry(
         batch.geometry,
         blockLightOrigin,
         {
           volume: isanthBlockLight.volume,
           volumeShift: isanthBlockLight.shift,
-          castBoost: ISANTH_BLOCK_LIGHT_CAST_BOOST,
+          surfaceLight,
+          faceLightAtlas: true,
           occlusionFloor: sceneSun.occlusionFloor
         }
       );
       const mesh = new Mesh(batch.geometry, batch.material);
+      mesh.onBeforeRender = () => {
+        batch.material.uniforms.starMadeFaceLightMap.value = faceLightMap;
+        batch.material.uniformsNeedUpdate = true;
+      };
       mesh.frustumCulled = true;
 
       if (batch.transparent) {
         mesh.renderOrder = 10;
+        // The packed face word is also what the depth shader reads. Match its
+        // animation flag even for forced or orientation-dependent LOD frames.
+        const packed = batch.geometry.getAttribute(STARMADE_ENCODED_CUBE_INTEGER_VERTEX_ATTRIBUTE);
+        for (let i = 0; !shadowHasAnimatedAlpha && i < packed.count; i++) {
+          shadowHasAnimatedAlpha = (packed.getY(i) & STARMADE_ENCODED_CUBE_ANIMATION_BIT) !== 0;
+        }
       }
 
       entityRoot.add(mesh);
@@ -538,6 +642,7 @@ const lodStats = addStarMadeLodInstances(
   {
     volume: isanthBlockLight.volume,
     volumeShift: isanthBlockLight.shift,
+    surfaceLight,
     sunOcclusionFloor: ISANTH_SCENE_SUN_OCCLUSION_FLOOR,
     sun: sceneSun
   },
@@ -555,10 +660,21 @@ const shadowPipeline = createStarMadeDirectionalShadowPipeline({
   viewCamera: camera,
   lightDirection: sceneSun.direction.clone(),
   mapSize: ISANTH_SHADOW_MAP_SIZE,
+  singleChannelDepth: coldStartOptions.get("shadowFormat") !== "rgba" &&
+    renderer.extensions.has("EXT_color_buffer_float"),
   strength: ISANTH_SHADOW_STRENGTH,
   sceneBounds: centeredBounds,
+  // The blueprint's caster set is fixed and its bounds already include all
+  // rendered geometry. A small margin retains PCF coverage at hull boundaries.
+  frustumPadding: 0.125,
   cubeTextureLayers: texturePack.layers
 });
+// The final ship and sun are static. Only the alpha-test tile frame can change
+// this depth map. Camera motion and opaque texture animation leave it intact.
+let shadowRevision = 0;
+let previousShadowTile: number | undefined;
+const reuseShadowMap = new URLSearchParams(location.search).get("shadowCache") !== "0";
+canvas.addEventListener("webglcontextrestored", () => { shadowRevision++; });
 bindStarMadeDirectionalShadowRoot(shadowPipeline, segmentRoot);
 for (const cubeMaterial of cubeMaterials) {
   shadowPipeline.applyToCubeMaterial(cubeMaterial);
@@ -580,9 +696,31 @@ for (const cubeMaterial of cubeMaterials) {
   );
 }
 shadowPipeline.applyToLodObject3D(segmentRoot);
-const displayAssets = await loadDisplayAssets();
+const pendingDisplays = loadDisplayAssets();
+// Compile while Display assets are in flight. Keep the first draw in the same
+// frame as the receiver so the driver can schedule both passes together.
+const pendingShadow = shaderPreparation.enabled && coldStartOptions.get("shadowPrepare") !== "0"
+  ? (async () => {
+    const start = performance.now();
+    await shadowPipeline.prepare(renderer);
+    shaderPreparation.shadowPrepareMs = performance.now() - start;
+  })()
+  : Promise.resolve();
+const pendingFinalTextures = shaderPreparation.textureWarmupEnabled ? (async () => {
+  for (const texture of fineLightTextures) {
+    const start = performance.now();
+    renderer.initTexture(texture);
+    shaderPreparation.faceLightAtlasUploadMs += performance.now() - start;
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+  }
+})() : Promise.resolve();
+const [displayAssets] = await Promise.all([pendingDisplays, pendingShadow, pendingFinalTextures]);
 const displayPanels = sceneEntities.flatMap(entity => attachDisplays(entityRoots.get(entity.name)!, blocksFromSegments(entity.segments), entity.displayTexts ?? [], displayAssets));
-window.addEventListener("pagehide",()=>{displayPanels.forEach(panel=>panel.dispose());displayAssets.dispose();});
+window.addEventListener("pagehide",()=>{
+  displayPanels.forEach(panel=>panel.dispose());
+  displayAssets.dispose();
+  for (const texture of fineLightTextures) texture.dispose();
+});
 
 window.addEventListener("resize", resize);
 resize();
@@ -701,7 +839,12 @@ function frame(): void {
 
   // All passes must observe the same animation frame.
   const shadowStart = performance.now();
-  shadowPipeline.render(renderer);
+  const shadowTile = shadowHasAnimatedAlpha ? transparentMaterial.uniforms.animationTime.value as number : 0;
+  if (shadowTile !== previousShadowTile) {
+    shadowRevision++;
+    previousShadowTile = shadowTile;
+  }
+  shadowPipeline.render(renderer, reuseShadowMap ? shadowRevision : undefined);
   if (!didPublishReadyState) shaderPreparation.firstFinalShadowCallMs = performance.now() - shadowStart;
   displayPanels.forEach(panel => {panel.updateTime(deltaS);panel.updateVisibility(camera);});
   const mainStart = performance.now();

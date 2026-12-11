@@ -1,23 +1,26 @@
 import { readBlueprintLod } from './scripts/lod/prepare.mjs';
 import { gzipSync } from 'node:zlib';
 import { streamStarMadeInspection, encodeStarMadeInspectionFrame } from './src/index.js';
-import { sendBlueprintStream } from './scripts/blueprint-stream.mjs';
+import { acceptsBlueprintGzip, sendBlueprintStream } from './scripts/blueprint-stream.mjs';
 import { readShaderCorpus } from './scripts/shader-corpus.mjs';
 import { functionalBlockFromElementInfo, STARMADE_FUNCTIONAL_SOURCE } from "./src/inspection/functional.js";
 import { inspectionBlueprintEntities } from "./src/inspection/blueprint.js";
 import { defineConfig, type Logger } from "vite";
 import { createReadStream, existsSync } from "node:fs";
+import { lstat, realpath, stat } from "node:fs/promises";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { ServerResponse } from "node:http";
 import { isAbsolute, normalize, relative, resolve } from "node:path";
 
 import { resolveBlockTextureAsset } from "./scripts/block-texture-asset.mjs";
+import { readCompactAtlas } from './scripts/atlas-transfer-cache.mjs';
 
 const starmadeRoot = process.env.STARMADE_DIR ? resolve(process.env.STARMADE_DIR) : "";
 const blockTextureRoot = resolve(starmadeRoot, "data/textures/block");
 const customBlockTextureRoot = resolve(starmadeRoot, "customBlockTextures");
 const customBlockTextureTemplateRoot = resolve(starmadeRoot, "data/textures/customTemplates");
 const configRoot = resolve(starmadeRoot, "data/config");
+const atlasTransferCache = resolve(process.env.STARMADE_ATLAS_CACHE ?? 'validation/atlas-transfer-cache');
 const lodModelRoot = resolve(starmadeRoot, "data/models/lod");
 const isanthBlueprintRoot = resolve(
   starmadeRoot,
@@ -48,18 +51,23 @@ export default defineConfig({
           const stream = createReadStream(resolve(starmadeRoot, asset[0]));
           stream.on('error', next); stream.pipe(res);
         });
-        server.middlewares.use("/starmade-assets/textures/block", (req, res, next) => {
+        server.middlewares.use("/starmade-assets/textures/block", async (req, res, next) => {
           if (!req.url) {
             next();
             return;
           }
 
-          const requestPath = decodeURIComponent(req.url.split("?")[0] ?? "");
+          let requestPath: string;
+          try { requestPath = decodeURIComponent(req.url.split("?")[0] ?? ""); }
+          catch (error) { next(error); return; }
           const asset = resolveBlockTextureAsset(blockTextureRoot, requestPath);
           if (!asset) {
             next();
             return;
           }
+
+          if (requestPath.startsWith('/Default/256/') &&
+            await sendCompactAtlas(req.url, res, asset, server.config.logger)) return;
 
           res.statusCode = 200;
           res.setHeader("Content-Type", "image/png");
@@ -70,16 +78,19 @@ export default defineConfig({
             return;
           }
 
-          streamTgaZipEntryAsPng(asset.path, res, next, server.config.logger);
+          const legacyPng = new URL(req.url, 'http://localhost').searchParams.get('pngCompression') === 'default';
+          streamTgaZipEntryAsPng(asset.path, res, next, server.config.logger, legacyPng);
         });
 
-        server.middlewares.use("/starmade-assets/custom-block-textures", (req, res, next) => {
+        server.middlewares.use("/starmade-assets/custom-block-textures", async (req, res, next) => {
           if (!req.url) {
             next();
             return;
           }
 
-          const requestPath = decodeURIComponent(req.url.split("?")[0] ?? "");
+          let requestPath: string;
+          try { requestPath = decodeURIComponent(req.url.split("?")[0] ?? ""); }
+          catch (error) { next(error); return; }
           const assetPath = normalize(resolve(customBlockTextureRoot, `.${requestPath}`));
           const templatePath = normalize(resolve(customBlockTextureTemplateRoot, `.${requestPath}`));
           const resolvedPath =
@@ -93,6 +104,9 @@ export default defineConfig({
             next();
             return;
           }
+
+          if (/^\/256\/custom(?:_NRM)?\.png$/.test(requestPath) &&
+            await sendCompactAtlas(req.url, res, { path: resolvedPath, encoding: 'png-file' }, server.config.logger)) return;
 
           res.statusCode = 200;
           res.setHeader("Content-Type", "image/png");
@@ -109,7 +123,7 @@ export default defineConfig({
           const requestPath = decodeURIComponent(req.url.split("?")[0] ?? "");
 
           if (requestPath === "/block-config.json") {
-            void sendStarMadeBlockConfigJson(res, next);
+            void sendStarMadeBlockConfigJson(res, acceptsBlueprintGzip(req.headers['accept-encoding']), next);
             return;
           }
 
@@ -150,9 +164,12 @@ export default defineConfig({
           if (requestPath === "/isanth.stream") {
             const abort = new AbortController();
             res.on("close", () => abort.abort());
-            void import("starmade-decoder").then(async ({ registerAllFactories, streamBlueprintFolder }) => {
-              registerAllFactories();
-              await sendBlueprintStream(res, streamStarMadeInspection(streamBlueprintFolder(isanthBlueprintRoot, { signal: abort.signal }), abort.signal), encodeStarMadeInspectionFrame, abort.signal);
+            void import("starmade-decoder").then(async ({ createTagFactories, streamBlueprintFolder }) => {
+              const source = streamStarMadeInspection(streamBlueprintFolder(isanthBlueprintRoot, {
+                signal: abort.signal, tagFactories: createTagFactories()
+              }), abort.signal);
+              await sendBlueprintStream(res, source, encodeStarMadeInspectionFrame, abort.signal,
+                acceptsBlueprintGzip(req.headers['accept-encoding']));
             }).catch(error => { if (res.headersSent) res.destroy(error); else next(error); });
             return;
           }
@@ -202,24 +219,60 @@ export default defineConfig({
   }
 });
 
+let cachedBlockConfig: { revision: string; body: string; gzip: Buffer } | undefined;
+
+async function blockConfigRevision(): Promise<string> {
+  const customDir = resolve(starmadeRoot, 'customBlockConfig');
+  const paths = [resolve(configRoot, 'BlockConfig.xml'), resolve(configRoot, 'BlockTypes.properties'),
+    customDir, resolve(customDir, 'BlockConfigImport.xml')];
+  const revisions = await Promise.all(paths.map(async (path, index) => {
+    try {
+      // Vanilla inputs may be links. Custom inputs must follow Decoder's
+      // stricter policy even when a previous response can be reused.
+      const file = await (index < 2 ? stat : lstat)(path, { bigint: true });
+      if (index === 2 && (!file.isDirectory() || await realpath(path) !== path)) {
+        throw new Error('Custom block directory is not a regular installation directory');
+      }
+      if (index === 3 && !file.isFile()) throw new Error('Custom block XML is not a regular file');
+      return [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(':');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+  }));
+  return JSON.stringify(revisions);
+}
+
 async function sendStarMadeBlockConfigJson(
-  res: { statusCode: number; setHeader(name: string, value: string): void; end(data: string): void },
+  res: ServerResponse,
+  gzip: boolean,
   next: (error?: unknown) => void
 ): Promise<void> {
   try {
-    const { BlockConfig, SMToolConfig } = await import("starmade-decoder");
-    const config = SMToolConfig.fromData({ starmadeDir: starmadeRoot, worldDir: "world0" });
-    const blockConfig = BlockConfig.load(config);
+    const revision = await blockConfigRevision();
+    let payload = cachedBlockConfig;
+    if (payload?.revision !== revision) {
+      const { BlockConfig, SMToolConfig } = await import("starmade-decoder");
+      const config = SMToolConfig.fromData({ starmadeDir: starmadeRoot, worldDir: "world0" });
+      const elementInfo = BlockConfig.load(config).elementInfo;
+      const body = JSON.stringify({
+        source: "StarMade-Decoder BlockElementInfo",
+        elementInfo: elementInfo.map(serializeBlockElementInfoForClient),
+        functionalSource: STARMADE_FUNCTIONAL_SOURCE,
+        functional: elementInfo.map(functionalBlockFromElementInfo)
+      });
+      if (await blockConfigRevision() !== revision) throw new Error('Block configuration changed during read');
+      payload = cachedBlockConfig = { revision, body, gzip: gzipSync(body, { level: 1 }) };
+    }
 
     res.statusCode = 200;
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache");
-    res.end(JSON.stringify({
-      source: "StarMade-Decoder BlockElementInfo",
-      elementInfo: blockConfig.elementInfo.map(serializeBlockElementInfoForClient),
-      functionalSource: STARMADE_FUNCTIONAL_SOURCE,
-      functional: blockConfig.elementInfo.map(functionalBlockFromElementInfo)
-    }));
+    res.setHeader("Vary", "Accept-Encoding");
+    if (gzip) res.setHeader("Content-Encoding", "gzip");
+    const body = gzip ? payload.gzip : payload.body;
+    res.setHeader("Content-Length", Buffer.byteLength(body));
+    res.end(body);
   } catch (error) {
     next(error);
   }
@@ -374,6 +427,23 @@ function contentTypeForStarMadeAsset(path: string): string {
   return "application/xml; charset=utf-8";
 }
 
+async function sendCompactAtlas(url: string, res: ServerResponse,
+  asset: { path: string; encoding: string }, logger: Logger): Promise<boolean> {
+  try {
+    if (new URL(url, 'http://localhost').searchParams.get('atlasTransfer') !== 'webp') return false;
+    const bytes = await readCompactAtlas(atlasTransferCache, asset);
+    if (!bytes) return false;
+    res.setHeader('Content-Type', 'image/webp');
+    res.setHeader('Content-Length', bytes.byteLength);
+    res.setHeader('Cache-Control', 'no-cache');
+    res.end(bytes);
+    return true;
+  } catch (error) {
+    logger.warn(`Atlas transfer cache unavailable: ${String(error)}`);
+    return false;
+  }
+}
+
 function streamZipEntryAsPng(
   zipPath: string,
   res: ServerResponse,
@@ -389,10 +459,14 @@ function streamTgaZipEntryAsPng(
   zipPath: string,
   res: ServerResponse,
   next: (error?: unknown) => void,
-  logger: Logger
+  logger: Logger,
+  legacyPng: boolean
 ): void {
   const unzip = spawn("unzip", ["-p", zipPath], { stdio: ["ignore", "pipe", "pipe"] });
-  const convert = spawn("magick", ["tga:-", "png32:-"], { stdio: ["pipe", "pipe", "pipe"] });
+  // PNG compression changes only the wire encoding. Preserve all four native
+  // channels, including material values in RGB when alpha is zero.
+  const png = legacyPng ? [] : ['-define', 'png:compression-level=4'];
+  const convert = spawn("magick", ["tga:-", ...png, "png32:-"], { stdio: ["pipe", "pipe", "pipe"] });
   let done = false;
 
   const cleanup = (): void => {

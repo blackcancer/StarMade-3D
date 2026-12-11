@@ -220,11 +220,31 @@ export function injectStarMadeLodShadowFragment(fragmentShader: string): string 
 
   return (
     starMadeShadowFragmentHeader() +
-    fragmentShader.replace(
+    `uniform float starMadeLodAlphaTest;
+uniform bool starMadeLodUseAxisLight;
+uniform bool starMadeLodUseSurfaceLight;
+in vec3 starMadeLodLitVertex;
+uniform vec3 starMadeLodAxisLight[6];
+vec3 starMadeLodIncidentLight(vec3 viewNormal){
+  vec3 n = normalize(viewNormal);
+  vec3 z = mat3(viewMatrix) * vec3(0.0, 0.0, 1.0);
+  vec3 y = mat3(viewMatrix) * vec3(0.0, 1.0, 0.0);
+  vec3 x = mat3(viewMatrix) * vec3(1.0, 0.0, 0.0);
+  return starMadeLodAxisLight[0] * max(dot(n, -z), 0.0)
+    + starMadeLodAxisLight[1] * max(dot(n, z), 0.0)
+    + starMadeLodAxisLight[2] * max(dot(n, -y), 0.0)
+    + starMadeLodAxisLight[3] * max(dot(n, y), 0.0)
+    + starMadeLodAxisLight[4] * max(dot(n, -x), 0.0)
+    + starMadeLodAxisLight[5] * max(dot(n, x), 0.0);
+}
+` + fragmentShader.replace(/lightDiffuse\[(\d)\]\.rgb/g, "(starMadeLodUseAxisLight ? vec3(0.0) : lightDiffuse[$1].rgb)").replace(
       "starMadeFragColor.a = tex.a;",
       [
+        "if (tex.a < starMadeLodAlphaTest) discard;",
         "starMadeFragColor.a = tex.a;",
-        "	starMadeFragColor.rgb *= starMadeCubeShadowVisibility(vec4(0.0, 0.0, 0.0, totOcc));"
+        "\tstarMadeFragColor.rgb *= starMadeCubeShadowVisibility(vec4(0.0, 0.0, 0.0, totOcc));",
+        "\tif (starMadeLodUseSurfaceLight) starMadeFragColor.rgb += tex.rgb * starMadeLodLitVertex;",
+        "\telse if (starMadeLodUseAxisLight) starMadeFragColor.rgb += 0.2 * tex.rgb * starMadeLodIncidentLight(normalVec);"
       ].join("\n")
     )
   );

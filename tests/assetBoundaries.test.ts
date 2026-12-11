@@ -36,6 +36,22 @@ describe("atlas input contracts", () => {
 });
 
 describe("texture pack I/O contracts", () => {
+  it("starts every atlas family concurrently when requested", async () => {
+    const pending = new Map<string, () => void>();
+    const loader = new TextureLoader();
+    vi.spyOn(loader, "load").mockImplementation((url, onLoad) => {
+      const texture = new Texture();
+      pending.set(url, () => onLoad!(texture));
+      return texture;
+    });
+    const result = loadStarMadeCubeTexturePack({ baseUrl: "/textures", includeNormals: true, parallel: true, textureLoader: loader });
+    expect(pending.size).toBe(11);
+    for (const complete of pending.values()) complete();
+    const pack = await result;
+    expect(pack.layers.size).toBe(5);
+    expect(pack.normalLayers?.size).toBe(5);
+    expect(pack.overlay).toBeInstanceOf(Texture);
+  });
   it("uses the default loader and treats missing normal maps as optional", async () => {
     const urls:string[] = [];
     vi.spyOn(TextureLoader.prototype, "load").mockImplementation((url, onLoad, _progress, onError) => {

@@ -25,6 +25,8 @@ export interface StarMadeCubeTexturePackOptions {
   readonly includeOverlay?: boolean;
   readonly includeNormals?: boolean;
   readonly textureLoader?: TextureLoader;
+  /** Request color, normal and overlay images together. */
+  readonly parallel?: boolean;
   readonly wrapS?: Wrapping;
   readonly wrapT?: Wrapping;
 }
@@ -39,7 +41,7 @@ export async function loadStarMadeCubeTexturePack(
   const layerEntries = layout.layers.filter((layer) => options.includeCustom !== false || layer.layer !== 7);
   const layers = new Map<number, Texture>();
 
-  await Promise.all(
+  const loadColors = () => Promise.all(
     layerEntries.map(async (layer) => {
       const texture = await loadTexture(loader, cubeTextureLayerUrl(options, pack, tileSize, layer.name, layer.layer));
       configureStarMadeTexture(texture, options);
@@ -47,10 +49,9 @@ export async function loadStarMadeCubeTexturePack(
     })
   );
 
-  let normalLayers: Map<number, Texture> | undefined;
-  if (options.includeNormals ?? false) {
+  async function loadNormals(): Promise<Map<number, Texture> | undefined> {
+    if (!options.includeNormals) return undefined;
     const loadedNormals = new Map<number, Texture>();
-    normalLayers = loadedNormals;
 
     await Promise.all(
       layerEntries.map(async (layer) => {
@@ -65,14 +66,24 @@ export async function loadStarMadeCubeTexturePack(
         }
       })
     );
+    return loadedNormals;
   }
 
-  let overlay: Texture | undefined;
-  if (options.includeOverlay ?? true) {
-    overlay = await loadTexture(loader, cubeTextureUrl(options.baseUrl, pack, tileSize, layout.overlayName));
+  async function loadOverlay(): Promise<Texture | undefined> {
+    if (options.includeOverlay === false) return undefined;
+    const overlay = await loadTexture(loader, cubeTextureUrl(options.baseUrl, pack, tileSize, layout.overlayName));
     configureStarMadeTexture(overlay, options);
+    return overlay;
   }
 
+  if (options.parallel) {
+    const [, normalLayers, overlay] = await Promise.all([loadColors(), loadNormals(), loadOverlay()]);
+    return { layout, layers, normalLayers, overlay };
+  }
+
+  await loadColors();
+  const normalLayers = await loadNormals();
+  const overlay = await loadOverlay();
   return { layout, layers, normalLayers, overlay };
 }
 

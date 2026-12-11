@@ -4,6 +4,7 @@ import {
   createStarMadeBlockLightSolidFromBlock,
   createStarMadeBlockLightSourceFromBlock,
   type StarMadeBlockLightVolume,
+  type StarMadeLightOcclusionTriangle,
   type StarMadeGridPoint3
 } from "./blockLighting.js";
 import {
@@ -24,6 +25,8 @@ export interface StarMadeSegmentBlockLightSceneOptions {
   readonly blockDefinitions: ReadonlyMap<number, BlockDefinition>;
   readonly rayCount?: number;
   readonly rayLength?: number;
+  /** Opaque model geometry for an occupied block, oriented in grid axes. */
+  readonly modelOcclusion?: (block: StarMadeSegmentSceneOccupiedBlock) => readonly StarMadeLightOcclusionTriangle[] | undefined;
 }
 
 export interface StarMadeSegmentBlockLightScene {
@@ -82,12 +85,14 @@ export function createStarMadeSegmentBlockLightScene(
         orientation: entry.block.orientation
       })
     );
-  const solids = occupied.map((entry) =>
-    createStarMadeBlockLightSolidFromBlock(entry.blockDefinition, {
+  const solids = occupied.map((entry) => {
+    const triangles = options.modelOcclusion?.(entry);
+    return createStarMadeBlockLightSolidFromBlock(entry.blockDefinition, {
       position: entry.gridPosition,
-      orientation: entry.block.orientation
-    })
-  );
+      orientation: entry.block.orientation,
+      ...(triangles ? { overrides: { occlusionTriangles: triangles, rayPassable: false } } : {})
+    });
+  });
   const volume = computeStarMadeBlockLightVolume({
     size,
     sources,

@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: blackcancer/StarMade-Decoder
-          ref: e84ef38e757fb6ff1c56ffabf8c35205bfb200f2
+          ref: 839b5c965691984623f2fc69a4d718366a12da1b
           path: StarMade-Decoder
           persist-credentials: false
       # This reference repository is private. No native corpus is committed here

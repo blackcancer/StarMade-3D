@@ -6,11 +6,11 @@ setStarMadeShaderSources((globalThis as unknown as { testShaderCorpus: Record<st
  * Run through scripts/render-parity-check.mjs. No golden image produced by this
  * renderer is used as a native oracle. Native client screenshot parity is separate.
  */
-import { Box3, BoxGeometry, MeshBasicMaterial, ShaderMaterial as ThreeShaderMaterial, Matrix4, DataArrayTexture, DataTexture, Float32BufferAttribute,
+import { Box3, BoxGeometry, MeshBasicMaterial, PlaneGeometry, ShaderMaterial as ThreeShaderMaterial, Matrix4, DataArrayTexture, DataTexture, Float32BufferAttribute,
   Mesh, NearestFilter, NoBlending, NoColorSpace, NoToneMapping, OrthographicCamera,
   RGBAFormat, LinearSRGBColorSpace, Scene, Vector2, Vector3, Vector4, WebGLRenderer, WebGLRenderTarget,
   type BufferGeometry, type ShaderMaterial } from "three";
-import { applyStarMadeSceneSunToShaderMaterial, createStarMadeCubeShaderMaterial, createStarMadeEncodedCubeGeometry,
+import { applyStarMadeLodBlockLightToShaderMaterial, applyStarMadeSceneSunToShaderMaterial, createStarMadeCubeShaderMaterial, createStarMadeEncodedCubeGeometry,
   createStarMadeDirectionalShadowPipeline, bindStarMadeDirectionalShadowRoot,
   createStarMadeLodShaderMaterial, setStarMadeLodShaderBlockLightSamples } from "../../src/index";
 
@@ -194,6 +194,20 @@ probe("LOD local color follows world-space exposure on opposite faces", () => {
     camera.position.set(0, 0, 5); camera.lookAt(0, 0, 0); camera.updateMatrixWorld(true);
   }
 });
+probe("opposed LOD lamps preserve their individual colors without tinting a perpendicular face", () => {
+  const material = lod(), shape = lodGeometry();
+  const sample = (position: Vector3) => {
+    camera.position.copy(position); camera.lookAt(0, 0, 0); camera.updateMatrixWorld(true);
+    return draw(material, shape);
+  };
+  try {
+    applyStarMadeLodBlockLightToShaderMaterial(material, { lightDiffuse: [], lightVec: [],
+      axisLight: [[0, 0, 1], [1, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]] });
+    near("LOD face toward +Z receives red only", sample(new Vector3(0, 0, 5)), [16, 4, 5, 255], 1);
+    near("LOD face toward -Z receives blue only", sample(new Vector3(0, 0, -5)), [3, 4, 24, 255], 1);
+    near("perpendicular LOD face retains only ambient", sample(new Vector3(5, 0, 0)), [3, 4, 5, 255], 1);
+  } finally { camera.position.set(0, 0, 5); camera.lookAt(0, 0, 0); camera.updateMatrixWorld(true); }
+});
 probe("LOD normal-mapped variant compiles and draws", () => {
   const material = lod({ normalTexture: rgba([128, 128, 255, 0]) });
   setStarMadeLodShaderBlockLightSamples(material, [{ direction: [0, 1, 1], diffuse: [0, 0, 0, 0.1] }]);
@@ -241,6 +255,77 @@ probe("raw directional depth agrees with the light projection", () => {
       [...lit.map(v => Math.round(v * 1.2)), 255], 2);
   } finally { pipeline.renderTarget.dispose(); shape.dispose(); basic.dispose(); }
 });
+probe("a LOD cutout leaves the same opening in color and raw shadow depth", () => {
+  const map = new DataTexture(new Uint8Array([128, 128, 128, 0, 128, 128, 128, 255]), 2, 1, RGBAFormat);
+  map.needsUpdate = true;
+  textures.push(map);
+  const material = lod({ mainTexture: map, alphaTest: .5 });
+  const shape = new PlaneGeometry(1.6, 1.6);
+  shape.setAttribute("color", new Float32BufferAttribute(new Float32Array(12).fill(1), 3));
+  geometries.push(shape);
+  const caster = new Mesh(shape, material);
+  const pipeline = createStarMadeDirectionalShadowPipeline({
+    sceneBounds: new Box3(new Vector3(-1, -1, -1), new Vector3(1, 1, 1)),
+    lightDirection: new Vector3(0, 0, 1), frustumPadding: 0, mapSize: 65
+  });
+  try {
+    const scene = new Scene(); scene.add(caster);
+    renderer.setRenderTarget(target); renderer.clear(); renderer.render(scene, camera);
+    bindStarMadeDirectionalShadowRoot(pipeline, caster);
+    pipeline.render(renderer);
+    for (const [x, visible] of [[16, false], [48, true]] as const) {
+      const colorPixel = new Uint8Array(4), depthPixel = new Float32Array(4);
+      renderer.readRenderTargetPixels(target, x, 32, 1, 1, colorPixel);
+      renderer.readRenderTargetPixels(pipeline.renderTarget, x, 32, 1, 1, depthPixel);
+      checks.push({ name: `LOD cutout at x=${x} agrees in color and depth`,
+        ok: colorPixel[3] === (visible ? 255 : 0) && (depthPixel[0] < 1) === visible,
+        actual: { alpha: colorPixel[3], depth: depthPixel[0] } });
+    }
+  } finally { pipeline.renderTarget.dispose(); }
+});
+probe("a LOD bar casts depth and receives blue from its exposed vertices", () => {
+  const shape = lodGeometry();
+  const position = shape.getAttribute("position");
+  const light = new Float32Array(position.count * 3);
+  for (let i = 0; i < position.count; i++) if (position.getZ(i) > 0) light[i * 3 + 2] = .5;
+  shape.setAttribute("starMadeLodSurfaceLight", new Float32BufferAttribute(light, 3));
+  const material = lod();
+  const ambient = draw(material, shape);
+  material.uniforms.starMadeLodUseSurfaceLight.value = true;
+  near("baked vertex light colors the visible LOD face blue", draw(material, shape),
+    [ambient[0], ambient[1], ambient[2] + 48, 255], 1);
+  const bar = new Mesh(shape, material);
+  bar.scale.x = .25;
+  const pipeline = createStarMadeDirectionalShadowPipeline({ lightDirection: new Vector3(0, 0, 1),
+    sceneBounds: new Box3(new Vector3(-1, -1, -1), new Vector3(1, 1, 1)), frustumPadding: 0, mapSize: 65 });
+  try {
+    bindStarMadeDirectionalShadowRoot(pipeline, bar);
+    pipeline.render(renderer);
+    const depth = new Float32Array(4);
+    renderer.readRenderTargetPixels(pipeline.renderTarget, 32, 32, 1, 1, depth);
+    near("opaque LOD bar writes the expected caster depth", [depth[0]], [.25], .000001);
+    renderer.readRenderTargetPixels(pipeline.renderTarget, 45, 32, 1, 1, depth);
+    near("beside the bar the LOD leaves a hole for light", [depth[0]], [1], 0);
+  } finally { pipeline.renderTarget.dispose(); }
+});
+probe("a cube receives local light from the interior of its face atlas", () => {
+  const shape = geometry();
+  const position = shape.getAttribute("position");
+  const uv = new Float32Array(position.count * 2);
+  for (let i = 0; i < position.count; i++) {
+    uv[i * 2] = position.getX(i) + .5;
+    uv[i * 2 + 1] = .5;
+  }
+  shape.setAttribute("starMadeFaceLightUv", new Float32BufferAttribute(uv, 2));
+  const material = cube({ faceLightAtlas: true });
+  const unlit = draw(material, shape);
+  const map = new DataTexture(new Uint8Array([0,0,0,255, 0,0,128,255, 0,0,0,255]), 3, 1, RGBAFormat);
+  map.needsUpdate = true;
+  textures.push(map);
+  material.uniforms.starMadeFaceLightMap.value = map;
+  const blue = draw(material, shape);
+  near("the face interior receives blue while its corner samples are zero", blue, [unlit[0], unlit[1], unlit[2] + 48, 255], 1);
+});
 probe("chunk shift is shared by native color and depth vertices", () => {
   const shape = geometry(), material = cube();
   material.uniforms.shift.value.set(1, 0, 0);
@@ -263,6 +348,43 @@ probe("chunk shift is shared by native color and depth vertices", () => {
     renderer.readRenderTargetPixels(pipeline.renderTarget, 32, 32, 1, 1, pixel);
     near("live chunk shift clears the previous shadow location", [pixel[0]], [1], 0);
   } finally { pipeline.renderTarget.dispose(); }
+});
+probe("a single float channel preserves directional depth and receiver pixels", () => {
+  const shape = new BoxGeometry();
+  const material = new MeshBasicMaterial();
+  const caster = new Mesh(shape, material);
+  caster.position.z = 1;
+  const sceneBounds = new Box3(new Vector3(-1, -1, -1), new Vector3(1, 1, 2));
+  const lightDirection = new Vector3(0, 0, 1);
+  const rgba = createStarMadeDirectionalShadowPipeline({ sceneBounds, lightDirection, mapSize: 65 });
+  const red = createStarMadeDirectionalShadowPipeline({ sceneBounds, lightDirection, mapSize: 65, singleChannelDepth: true });
+  try {
+    const color = cube();
+    const receiver = geometry();
+    for (const pipeline of [rgba, red]) {
+      bindStarMadeDirectionalShadowRoot(pipeline, caster);
+      pipeline.render(renderer);
+    }
+    const depths = [rgba, red].map(pipeline => {
+      const previous = renderer.getRenderTarget();
+      renderer.setRenderTarget(pipeline.renderTarget);
+      const samples = new Float32Array(65 * 65 * 4);
+      gl.readPixels(0, 0, 65, 65, gl.RGBA, gl.FLOAT, samples);
+      renderer.setRenderTarget(previous);
+      if (gl.getError() !== gl.NO_ERROR) throw Error("Float shadow map readback failed");
+      return samples;
+    });
+    const identical = depths[0].every((value, index) => index % 4 !== 0 || value === depths[1][index]);
+    checks.push({ name: "R32F retains every RGBA32F red depth sample", actual: identical, ok: identical });
+    rgba.applyToCubeMaterial(color);
+    const reference = draw(color, receiver);
+    red.applyToCubeMaterial(color);
+    near("R32F and RGBA32F shade the receiver identically", draw(color, receiver), reference, 0);
+  } finally {
+    for (const pipeline of [rgba, red]) pipeline.renderTarget.dispose();
+    material.dispose();
+    shape.dispose();
+  }
 });
 probe("mixed shader casters retain their vertex format", () => {
   const shape = new BoxGeometry(), ordinary = new ThreeShaderMaterial({
