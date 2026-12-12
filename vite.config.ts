@@ -1,6 +1,7 @@
 import { readBlueprintLod } from './scripts/lod/prepare.mjs';
 import { gzipSync } from 'node:zlib';
-import { streamStarMadeInspection, encodeStarMadeInspectionFrame } from './src/index.js';
+import { BlueprintGeometryHost } from './src/node/geometry.js';
+import { streamStarMadePackedInspection, encodeStarMadeInspectionFrame } from './src/index.js';
 import { acceptsBlueprintGzip, sendBlueprintStream } from './scripts/blueprint-stream.mjs';
 import { readShaderCorpus } from './scripts/shader-corpus.mjs';
 import { functionalBlockFromElementInfo, STARMADE_FUNCTIONAL_SOURCE } from "./src/inspection/functional.js";
@@ -33,6 +34,8 @@ export default defineConfig({
     {
       name: "starmade-dev-assets",
       configureServer(server) {
+        let geometry: BlueprintGeometryHost | undefined;
+        server.httpServer?.once('close', () => { void geometry?.close(); });
         if (!starmadeRoot || !existsSync(resolve(starmadeRoot, "data/config/BlockConfig.xml"))) {
           throw new Error("Set STARMADE_DIR to a real StarMade installation (data/config/BlockConfig.xml is required)");
         }
@@ -161,16 +164,20 @@ export default defineConfig({
             }).catch(next);
             return;
           }
-          if (requestPath === "/isanth.stream") {
+          if (requestPath === "/isanth.stream" || requestPath === "/outpost.stream") {
+            const folder = requestPath === "/outpost.stream"
+              ? resolve(starmadeRoot, "blueprints-stations/shop/Trade Outpost") : isanthBlueprintRoot;
             const abort = new AbortController();
             res.on("close", () => abort.abort());
-            void import("starmade-decoder").then(async ({ createTagFactories, streamBlueprintFolder }) => {
-              const source = streamStarMadeInspection(streamBlueprintFolder(isanthBlueprintRoot, {
-                signal: abort.signal, tagFactories: createTagFactories()
-              }), abort.signal);
-              await sendBlueprintStream(res, source, encodeStarMadeInspectionFrame, abort.signal,
-                acceptsBlueprintGzip(req.headers['accept-encoding']));
-            }).catch(error => { if (res.headersSent) res.destroy(error); else next(error); });
+            const address = server.httpServer?.address();
+            const port = typeof address === 'object' && address ? address.port : server.config.server.port;
+            geometry ??= new BlueprintGeometryHost(resolve(process.env.STARMADE_SEGMENT_CACHE ?? 'validation/segments-' + port));
+            const source = streamStarMadePackedInspection(geometry.stream(folder, {
+              signal: abort.signal, parallel: requestPath === '/outpost.stream'
+            }), abort.signal);
+            void sendBlueprintStream(res, source, encodeStarMadeInspectionFrame, abort.signal,
+              acceptsBlueprintGzip(req.headers['accept-encoding'])
+            ).catch(error => { if (res.headersSent) res.destroy(error); else next(error); });
             return;
           }
           if (requestPath !== "/isanth-smd3.json") {

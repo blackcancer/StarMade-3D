@@ -1,9 +1,8 @@
 import { readStarMadeInspectionStream, type InspectionBlueprintNode, type SegmentDataLike } from '../../src/index.js';
 
 /** Retain the completed scene, while allowing the host to render each incoming segment. */
-export async function loadStreamingBlueprint(url: string, signal: AbortSignal, onSegment: (node: InspectionBlueprintNode, segment: SegmentDataLike) => Promise<void>) {
+export async function loadStreamingBlueprint(response: Response, signal: AbortSignal, onSegment: (node: InspectionBlueprintNode, segment: SegmentDataLike) => Promise<void>) {
   const started = performance.now();
-  const response = await fetch(url, { signal });
   if (!response.ok || !response.body) throw new Error(`Blueprint stream HTTP ${response.status}`);
   const reader = response.body.getReader();
   let transferredBytes = 0, firstSegmentMs: number | undefined;

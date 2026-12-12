@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { segmentFromStarMadeWords, streamStarMadeInspection, type StarMadeBlueprintStreamEvent, type StarMadeStreamEntity } from '../src/inspection/streaming.js';
-import { encodeStarMadeInspectionFrame, readStarMadeInspectionStream } from '../src/inspection/streamTransport.js';
+import { streamStarMadePackedInspection, segmentFromStarMadeWords, streamStarMadeInspection, type StarMadeBlueprintStreamEvent, type StarMadeStreamEntity } from '../src/inspection/streaming.js';
+import { readStarMadePackedInspectionStream, encodeStarMadeInspectionFrame, readStarMadeInspectionStream } from '../src/inspection/streamTransport.js';
 import type { StarMadeInspectionStreamEvent } from '../src/inspection/streaming.js';
 
 async function* sequence<T>(items: readonly T[]) { yield* items; }
@@ -100,4 +100,18 @@ describe('binary stream framing', () => {
     async function* cancelled(){yield input[2];later.abort();}
     await expect(collect(readStarMadeInspectionStream(cancelled(),later.signal))).rejects.toThrow();
   });
+});
+
+it('keeps the v1 wire representation and transfers all packed words without sparse conversion', async () => {
+  const packed = await collect(streamStarMadePackedInspection(sequence([root,segment,end])));
+  const wire = packed.map(encodeStarMadeInspectionFrame);
+  expect(Buffer.concat(wire).equals(Buffer.concat(await frames()))).toBe(true);
+  const event = (await collect(readStarMadePackedInspectionStream(sequence(wire))))[1];
+  if (event.kind !== 'segment') throw Error();
+  expect(event.segment.lastChanged).toBe('9007199254740993');
+  const transferred = structuredClone(event, { transfer: [event.segment.words.buffer] });
+  expect(event.segment.words.byteLength).toBe(0);
+  expect(transferred.segment.words[0]).toBe(words[0]);
+  expect(transferred.segment.words[33]).toBe(words[33]);
+  expect(() => encodeStarMadeInspectionFrame(event)).toThrow('Invalid compact segment');
 });

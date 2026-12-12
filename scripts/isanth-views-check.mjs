@@ -21,7 +21,7 @@ try{
      await send('Fetch.continueRequest', {requestId:req.requestId,url:url.href});
      return;
    }
-   const body=await send('Fetch.getResponseBody',{requestId:req.requestId});const source=(body.base64Encoded?Buffer.from(body.body,'base64').toString():body.body).replace('new WebGLRenderer({','new WebGLRenderer({ preserveDrawingBuffer: true,')+'\nwindow.__CLOSE_AUDIT__={renderer,scene,camera,controls,segmentRoot,shadowPipeline,isanthBlockLight,texturePack};\n';await send('Fetch.fulfillRequest',{requestId:req.requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/javascript'}],body:Buffer.from(source).toString('base64')});
+   const body=await send('Fetch.getResponseBody',{requestId:req.requestId});const source=(body.base64Encoded?Buffer.from(body.body,'base64').toString():body.body).replace('new WebGLRenderer({','new WebGLRenderer({ preserveDrawingBuffer: true,')+'\nwindow.__CLOSE_AUDIT__={renderer,scene,camera,controls,viewer,phases,segmentRoot:ship.root,...ship};\n';await send('Fetch.fulfillRequest',{requestId:req.requestId,responseCode:200,responseHeaders:[{name:'Content-Type',value:'application/javascript'}],body:Buffer.from(source).toString('base64')});
  }catch(e){errors.push(String(e))}}
  };
  const ev=async expression=>{const r=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value};
@@ -42,6 +42,59 @@ try{
  await send('Runtime.enable');await send('Page.enable');await send('Emulation.setDeviceMetricsOverride',{width:1400,height:950,deviceScaleFactor:1,mobile:false});await send('Fetch.enable',{patterns});await send('Page.navigate',{url:process.env.STARMADE_ISANTH_URL ?? 'http://127.0.0.1:8001/isanth.html'});
  let ready=false;for(let i=0;i<160;i++){ready=await ev('!!window.__CLOSE_AUDIT__&&!!window.__STARMADE_3D_READY__');if(ready)break;await delay(500)}if(!ready)throw Error('scene not ready: '+JSON.stringify(errors));
  const firstReadyMs = await ev('performance.now()');
+ const viewerChecks = await ev(`(async () => {
+   const {viewer,phases,renderer,scene,segmentRoot,controls,camera,isanthBlockLight,surfaceLight} = __CLOSE_AUDIT__;
+   const next = () => new Promise(resolve => requestAnimationFrame(resolve));
+   controls.enableDamping = false;
+   if (!location.search.includes('animate=0')) window.dispatchEvent(new KeyboardEvent('keydown',{code:'Space'}));
+   viewer.setAnimated(false);
+   await next();
+   await next();
+   const start = renderer.info.render.frame;
+   await next();
+   await next();
+   const idle = renderer.info.render.frame - start;
+   const state = {selection: ['root'], cut: [1,2,3]};
+   const beforeBookmark = camera.position.clone();
+   window.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyB'}));
+   camera.position.z += 10;
+   window.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyR'}));
+   const bookmark = camera.position.equals(beforeBookmark);
+   if (!bookmark) throw Error('Bookmark did not restore camera');
+   const saved = viewer.saveView('Isanth', state);
+   const initial = camera.position.clone();
+   camera.position.x += 3;
+   const restored = viewer.restoreView(saved, 'Isanth');
+   viewer.invalidate();
+   viewer.invalidate();
+   await next();
+   const redraws = renderer.info.render.frame - start;
+   let direct = 0, blocked = 0, reflected = 0;
+   for (const {gridPosition: cell} of isanthBlockLight.occupied) {
+     for (const n of [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]]) {
+       const point = cell.map((x,i) => x + n[i]*.5);
+       const result = viewer.inspectLighting(point,n,cell);
+       if (result.total.some((x,i) => x !== surfaceLight(point,n,cell)[i])) throw Error('Light mismatch');
+       if (result.direct[2] > 0) direct++;
+       if (result.indirect[2] > 0) reflected++;
+       if (result.rays.some(ray => ray.blocker)) blocked++;
+     }
+     if (direct && blocked && reflected) break;
+   }
+   if (!scene.children.includes(segmentRoot) || idle || redraws !== 1 || camera.position.distanceTo(initial)>1e-6 ||
+       JSON.stringify(restored)!==JSON.stringify(state) || !direct || !blocked || !reflected ||
+       !['Default-4K','display','lighting','segments'].every(key => phases.has(key))) {
+     throw Error(JSON.stringify({idle,redraws,direct,blocked,reflected,restored,phases:[...phases]}));
+   }
+   const canvas = renderer.domElement;
+   canvas.dispatchEvent(new MouseEvent('click',{shiftKey:true,clientX:innerWidth/2,clientY:innerHeight/2}));
+   const panel = document.querySelector('output');
+   if (!panel || panel.hidden || !panel.textContent.includes('Direct RGB')) throw Error('Surface inspection failed');
+   const surface = panel.textContent;
+   window.dispatchEvent(new KeyboardEvent('keydown',{code:'Escape'}));
+   if (!panel.hidden) throw Error('Diagnostic not dismissed');
+   return {bookmark,idle,redraws,direct,blocked,reflected,surface,phases:[...phases]};
+ })()`);
  await ev('window.requestAnimationFrame=()=>0;__CLOSE_AUDIT__.renderer.setAnimationLoop(null)');await delay(600);
  const views=[['overview',[32,10,35],[0,0,0]],['front',[17,2,20],[11,-1,14]],['slabs',[11,4,-.5],[7,1,-2.5]],['inner',[8,2,-.5],[7,1,-2.5]]];
  for(const [name,pos,target] of views){await ev(`(()=>{const {renderer,scene,camera,controls,shadowPipeline}=__CLOSE_AUDIT__;controls.enableDamping=false;controls.minDistance=.1;camera.position.set(...${JSON.stringify(pos)});controls.target.set(...${JSON.stringify(target)});controls.update();camera.updateMatrixWorld(true);shadowPipeline.render(renderer,1000001);renderer.render(scene,camera);})()`);await delay(500);const r=await send('Page.captureScreenshot',{format:'png'});await writeFile(out+'/'+name+'.png',Buffer.from(r.data,'base64'));}
@@ -129,7 +182,18 @@ try{
  if(!shaderPreparation || (shaderPreparation.enabled && shaderPreparation.phases.map(p=>p.name).join(',')!=='preview,final')) throw Error('Shader preparation incomplete');
  if(shaderPreparation.textureWarmupEnabled && (shaderPreparation.textureInitCallsMs.length!==11 || shaderPreparation.textureInitCallsMs.some(t=>!Number.isFinite(t)||t<0))) throw Error('Texture preparation incomplete');
  if(!streaming || streaming.status!=='complete' || streaming.segments!==4 || streaming.transferredBytes>=600*1024 || !(streaming.firstVisibleMs<streaming.totalMs)) throw Error('Streaming regression: '+JSON.stringify(streaming));
- await writeFile(out+'/result.json',JSON.stringify({ok:errors.length===0,errors,streaming,transport,shaderPreparation,steadyShadow,network,atlasPixels,coldStart:{firstReadyMs,...coldStart},readyState:await ev('window.__STARMADE_3D_READY__')},null,2));
+ const disposal = await ev(`(() => {
+   const {viewer,scene,segmentRoot,texturePack,shadowPipeline} = __CLOSE_AUDIT__;
+   let released = 0;
+   const watch = resource => resource.addEventListener('dispose', () => released++);
+   watch(texturePack.layers.values().next().value);
+   watch(shadowPipeline.renderTarget);
+   viewer.dispose();
+   viewer.dispose();
+   return {released, cleaned: !document.querySelector('output') && !window.starMadeShip && !window.starMadeViewer, detached: !scene.children.includes(segmentRoot)};
+ })()`);
+ if (disposal.released!==2 || !disposal.cleaned || !disposal.detached) throw Error('Scene disposal failed');
+ await writeFile(out+'/result.json',JSON.stringify({ok:errors.length===0,errors,viewerChecks,disposal,streaming,transport,shaderPreparation,steadyShadow,network,atlasPixels,coldStart:{firstReadyMs,...coldStart},readyState:await ev('window.__STARMADE_3D_READY__')},null,2));
  if (errors.length) throw Error('Isanth runtime exceptions');
  // The owned process is stopped in finally: Chrome may close CDP before acknowledging Browser.close.
 }catch(e){await writeFile(out+'/error.txt',String(e.stack??e));throw e}finally{socket?.close();const stopped=new Promise(resolve=>browser.once('exit',resolve));browser.kill();await Promise.race([stopped,delay(2000)]);await rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200}).catch(()=>{})}

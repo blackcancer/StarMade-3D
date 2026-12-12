@@ -267,7 +267,10 @@ export function createStarMadeDirectionalShadowPipeline(
   let boundRoots: readonly Object3D[] = [];
   let drawnRevision: number | undefined;
   let drawnRenderer: WebGLRenderer | undefined;
-  primaryRenderTarget.addEventListener("dispose", () => { drawnRevision = undefined; });
+  primaryRenderTarget.addEventListener("dispose", () => {
+    drawnRevision = undefined;
+    for (const material of Object.values(depthMaterials)) material.dispose();
+  });
 
   function ensureCasterScene(splitIdx: number): Scene {
     if (!casterScenes[splitIdx]) {

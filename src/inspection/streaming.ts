@@ -25,10 +25,17 @@ export type StarMadeInspectionStreamEvent =
 
 export interface StarMadeStreamedSegment extends SegmentDataLike { readonly version?: number; readonly lastChanged?: string }
 
-/** Decode only allocated words; air remains sparse. Input words may be transferred after return. */
-export function segmentFromStarMadeWords(input: Pick<StarMadeStreamSegment, 'x' | 'y' | 'z' | 'words' | 'version' | 'lastChanged'>): StarMadeStreamedSegment {
+export type PackedInspectionEvent = Exclude<StarMadeInspectionStreamEvent, { kind: 'segment' }> |
+  { readonly kind: 'segment'; readonly entityId: string; readonly headerVersion: number; readonly segment: Omit<StarMadeStreamSegment, 'kind' | 'entityPath' | 'headerVersion'> };
+
+export function validatePackedSegment(input: Pick<StarMadeStreamSegment, 'words' | 'x' | 'y' | 'z'>) {
   if (!(input.words instanceof Uint32Array) || input.words.length !== STARMADE_SEGMENT_BLOCK_COUNT ||
       ![input.x, input.y, input.z].every(v => Number.isSafeInteger(v) && v % 32 === 0)) throw new Error('Invalid compact segment');
+}
+
+/** Decode only allocated words; air remains sparse. Input words may be transferred after return. */
+export function segmentFromStarMadeWords(input: Pick<StarMadeStreamSegment, 'x' | 'y' | 'z' | 'words' | 'version' | 'lastChanged'>): StarMadeStreamedSegment {
+  validatePackedSegment(input);
   const blocks: SegmentBlockDataLike[] = new Array(STARMADE_SEGMENT_BLOCK_COUNT);
   let blockCount = 0;
   for (let i = 0; i < input.words.length; i++) {
@@ -42,7 +49,7 @@ export function segmentFromStarMadeWords(input: Pick<StarMadeStreamSegment, 'x' 
 }
 
 /** Demand-driven adapter. Retains entity metadata, never segments; early return closes the source. */
-export async function* streamStarMadeInspection(source: AsyncIterable<StarMadeBlueprintStreamEvent>, signal?: AbortSignal): AsyncGenerator<StarMadeInspectionStreamEvent> {
+export async function* streamStarMadePackedInspection(source: AsyncIterable<StarMadeBlueprintStreamEvent>, signal?: AbortSignal): AsyncGenerator<PackedInspectionEvent> {
   const entities = new Map<string, { source: InspectionBlueprintEntityLike; node: InspectionBlueprintNode }>();
   let complete = false;
   for await (const event of source) {
@@ -65,7 +72,9 @@ export async function* streamStarMadeInspection(source: AsyncIterable<StarMadeBl
       yield { kind: 'entity', node };
     } else if (event.kind === 'segment') {
       if (!entities.has(event.entityPath)) throw new Error('Missing segment entity');
-      yield { kind: 'segment', entityId: event.entityPath, segment: segmentFromStarMadeWords(event), headerVersion: event.headerVersion };
+      validatePackedSegment(event);
+      const { x, y, z, version, lastChanged, words } = event;
+      yield { kind: 'segment', entityId: event.entityPath, segment: { x, y, z, version, lastChanged, words }, headerVersion: event.headerVersion };
     } else {
       if (event.status !== 'complete') throw new Error(`Blueprint stream ${event.status}`, { cause: event.diagnostics });
       complete = true;
@@ -74,4 +83,14 @@ export async function* streamStarMadeInspection(source: AsyncIterable<StarMadeBl
   signal?.throwIfAborted();
   if (!complete) throw new Error('Blueprint stream ended without completion');
   yield { kind: 'end', status: 'complete' };
+}
+
+export async function* unpackInspectionEvents(events: AsyncIterable<PackedInspectionEvent>): AsyncGenerator<StarMadeInspectionStreamEvent> {
+  for await (const event of events) {
+    yield event.kind === 'segment' ? { ...event, segment: segmentFromStarMadeWords(event.segment) } : event;
+  }
+}
+
+export function streamStarMadeInspection(source: AsyncIterable<StarMadeBlueprintStreamEvent>, signal?: AbortSignal) {
+  return unpackInspectionEvents(streamStarMadePackedInspection(source, signal));
 }

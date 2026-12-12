@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.4.0 — 2026-12-12
+
+- Pin the development and CI integration to StarMade-Decoder 2.5.0 at `969aff6`.
+- Expose an optional Node geometry host with reusable workers, bounded segment
+  caches, camera priorities and revision updates. Preserve packed words on the
+  v1 transport and overlap detailed preparation with preview rendering.
+- Prepare detailed geometry and local lighting in a cancellable module worker.
+  Cache versioned, content-addressed batches and directional light samples in IndexedDB.
+- Use bounded direct voxel lookup on compact volumes and retain sparse traversal for large gaps.
+- Add X-ray, sections with rebuilt faces, recursive exploded docking views and smooth focus with camera history.
+- Add Trade Outpost to the demonstration and compare full-resolution browser captures against the 1.3.0 development baseline.
+
+### Viewer features from the 1.3.0 development cycle
+
+- Add StarMadeViewer for native blueprints and cached previews, with cancellable loading, shared asset leases and on-demand frames.
+- Save versioned camera views and JSON inspection state. Trace direct and reflected local light at mesh intersections, including occluders and LOD normals.
+- Use the viewer on Isanth with surface probes, bookmarks, animation controls and resource disposal checks.
+
 ## 1.2.0 — 2026-12-12
 
 - Update the development and integration reference to StarMade-Decoder 2.3.0 (`839b5c9`), including the dependency lock and CI checkout.

@@ -37,3 +37,7 @@ export * from './inspection/streaming.js';
 export * from './inspection/streamTransport.js';
 export * from './geometry/blueprintLod.js';
 export * from './viewer/createBlueprintLodScene.js';
+export * from './viewer/StarMadeViewer.js';
+export * from './viewer/buildNativeBlueprint.js';
+export * from './viewer/bakeCache.js';
+export * from './viewer/inspectionModes.js';

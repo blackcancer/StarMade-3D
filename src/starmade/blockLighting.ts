@@ -83,6 +83,22 @@ export interface StarMadeSurfaceLightOptions {
   readonly emissionPoints?: (source: StarMadeBlockLightSource) => readonly StarMadeVec3[];
 }
 
+export type StarMadeSurfaceLightSampler = (position: StarMadeVec3, normal: StarMadeVec3, cell: StarMadeGridPoint3) => StarMadeRgb;
+
+export interface StarMadeLightingReport {
+  direct: StarMadeRgb;
+  indirect: StarMadeRgb;
+  total: StarMadeRgb;
+  rays: Array<{
+    kind: 'direct' | 'bounce';
+    from: StarMadeVec3;
+    to: StarMadeVec3;
+    sourceCell: StarMadeVec3;
+    blocker?: StarMadeVec3;
+    contribution: StarMadeRgb;
+  }>;
+}
+
 /** Local lighting on an actual surface. Coordinates use the volume grid's block units. */
 export function createStarMadeSurfaceLightSampler(volume: StarMadeBlockLightVolume, options: StarMadeSurfaceLightOptions = {}) {
   const solids = new Map(volume.solids.filter(solid => solid.active !== false).map(solid => [voxelKey(solid.position), solid]));
@@ -119,6 +135,14 @@ export function createStarMadeSurfaceLightSampler(volume: StarMadeBlockLightVolu
   const ray = new Ray(local, direction);
   const hit = new Vector3();
 
+  // Only inspection requests collect the actual ray paths and per-sample energy.
+  let report: StarMadeLightingReport | undefined;
+  let blocker: StarMadeVec3 | undefined;
+  function blocked(x: number, y: number, z: number) {
+    if (report) blocker = [x, y, z];
+    return true;
+  }
+
   function rayIsBlocked(target: StarMadeGridPoint3, source: StarMadeGridPoint3, length: number): boolean {
     let x = Math.round(origin.x), y = Math.round(origin.y), z = Math.round(origin.z);
     const {x: dx, y: dy, z: dz} = direction;
@@ -135,10 +159,10 @@ export function createStarMadeSurfaceLightSampler(volume: StarMadeBlockLightVolu
       const obstacle = obstacles.get(surfaceLightVoxelKey(x, y, z));
       if (exit > entry && obstacle) {
         if (obstacle === true) {
-          if (x !== target[0] || y !== target[1] || z !== target[2]) return true;
+          if (x !== target[0] || y !== target[1] || z !== target[2]) return blocked(x, y, z);
         } else {
           local.set(origin.x - x, origin.y - y, origin.z - z);
-          if (surfaceLightTriangleHit(obstacle, ray, hit, entry - 1e-8, exit + 1e-8)) return true;
+          if (surfaceLightTriangleHit(obstacle, ray, hit, entry - 1e-8, exit + 1e-8)) return blocked(x, y, z);
         }
       }
       entry = boundary;
@@ -162,9 +186,16 @@ export function createStarMadeSurfaceLightSampler(volume: StarMadeBlockLightVolu
         const distance = Math.sqrt(distance2);
         direction.multiplyScalar(1 / distance);
         const exposure = direction.x * normal[0] + direction.y * normal[1] + direction.z * normal[2];
-        if (exposure <= 0 || rayIsBlocked(target, source, distance)) continue;
+        if (exposure <= 0) continue;
+        blocker = undefined;
+        if (rayIsBlocked(target, source, distance)) {
+          report?.rays.push({ kind: 'direct', from: position, to: point, sourceCell: source, blocker, contribution: [0,0,0] });
+          continue;
+        }
         const energy = 2 * exposure * (1 - distance2 / radiusSquared) ** 2 * color[3] / (Math.max(1, distance2) * points.length);
         for (let channel = 0; channel < 3; channel++) result[channel] += energy * color[channel];
+        report?.rays.push({ kind: 'direct', from: position, to: point, sourceCell: source,
+          contribution: [energy * color[0], energy * color[1], energy * color[2]] });
       }
     }
     return result;
@@ -194,8 +225,9 @@ export function createStarMadeSurfaceLightSampler(volume: StarMadeBlockLightVolu
   }
 
   const nearbyPatches = new Map<number | string, BouncePatch[]>();
-  return (position: StarMadeVec3, normal: StarMadeVec3, target: StarMadeGridPoint3): StarMadeRgb => {
+  const sample = (position: StarMadeVec3, normal: StarMadeVec3, target: StarMadeGridPoint3): StarMadeRgb => {
     const color = directLight(position, normal, target);
+    if (report) report.direct = [...color];
     if (patches.size === 0) return color;
     const center = [Math.round(origin.x), Math.round(origin.y), Math.round(origin.z)] as const;
     const key = voxelKey(center);
@@ -218,12 +250,33 @@ export function createStarMadeSurfaceLightSampler(volume: StarMadeBlockLightVolu
       direction.multiplyScalar(1 / distance);
       const incident = direction.x * normal[0] + direction.y * normal[1] + direction.z * normal[2];
       const outgoing = -(direction.x * patch.normal[0] + direction.y * patch.normal[1] + direction.z * patch.normal[2]);
-      if (incident <= 0 || outgoing <= 0 || rayIsBlocked(target, patch.cell, distance - 1e-4)) continue;
+      if (incident <= 0 || outgoing <= 0) continue;
+      blocker = undefined;
+      if (rayIsBlocked(target, patch.cell, distance - 1e-4)) {
+        report?.rays.push({ kind: 'bounce', from: position, to: patch.position, sourceCell: patch.cell, blocker, contribution: [0,0,0] });
+        continue;
+      }
       const weight = bounceAlbedo * patch.area * incident * outgoing * (1 - distance2 / bounceRadius ** 2) / (Math.PI * Math.max(.0625, distance2));
       for (let channel = 0; channel < 3; channel++) color[channel] += weight * patch.color[channel];
+      report?.rays.push({ kind: 'bounce', from: position, to: patch.position, sourceCell: patch.cell,
+        contribution: [weight * patch.color[0], weight * patch.color[1], weight * patch.color[2]] });
     }
     return color;
   };
+
+  function inspect(position: StarMadeVec3, normal: StarMadeVec3, target: StarMadeGridPoint3): StarMadeLightingReport {
+    report = { direct: [0,0,0], indirect: [0,0,0], total: [0,0,0], rays: [] };
+    try {
+      const total = sample(position, normal, target);
+      const direct = report.direct;
+      report.total = total;
+      report.indirect = [total[0] - direct[0], total[1] - direct[1], total[2] - direct[2]];
+      return report;
+    } finally {
+      report = undefined;
+    }
+  }
+  return Object.assign(sample, { inspect });
 }
 
 type SurfaceLightTriangle = { readonly points: readonly [Vector3, Vector3, Vector3]; readonly bounds: Box3 };
@@ -598,6 +651,7 @@ export interface StarMadeBlockLightSurfaceCell {
 }
 
 export interface StarMadeBlockLightVolumeCell {
+  readonly directionalColors?: readonly StarMadeRgb[];
   readonly position: StarMadeGridPoint3;
   readonly gather: StarMadeRgb;
   readonly lightDirection: StarMadeVec3;
@@ -647,7 +701,7 @@ const blockShapeFacesCache = new WeakMap<object, Map<number, readonly StarMadeBl
 const blockOcclusionTriangles = new WeakMap<readonly StarMadeBlockLightShapeFace[], readonly StarMadeLightOcclusionTriangle[]>();
 const volumeSolidMapCache = new WeakMap<StarMadeBlockLightVolume, Map<string, StarMadeBlockLightSolid>>();
 const volumeCellMapCache = new WeakMap<StarMadeBlockLightVolume, Map<string, StarMadeBlockLightVolumeCell>>();
-const cellDirectionalColors = new WeakMap<StarMadeBlockLightVolumeCell, readonly StarMadeRgb[]>();
+
 
 interface StarMadeBlockLightVoxelLookup {
   readonly sources: ReadonlyMap<number | string, StarMadeBlockLightSource>;
@@ -863,6 +917,7 @@ export function computeStarMadeBlockLightVolume(options: StarMadeBlockLightVolum
   ];
   const lookup = createStarMadeBlockLightVoxelLookup(activeSources, activeSolids);
   const cells: StarMadeBlockLightVolumeCell[] = [];
+  const dense = denseVoxelGrid(options.size, lookup);
   const candidates = new Map<string, StarMadeGridPoint3>();
 
   // Only six-connected neighbors can receive a sample. Enumerating from the
@@ -880,9 +935,10 @@ export function computeStarMadeBlockLightVolume(options: StarMadeBlockLightVolum
   const positions = [...candidates.values()].sort((a, b) => a[1] - b[1] || a[2] - b[2] || a[0] - b[0]);
   for (const position of positions) {
     if (isBlockedVoxel(position, lookup)) continue;
-    const gather = gatherLightForAirBlock(position, options.size, lookup, sample);
+    const gather = gatherLightForAirBlock(position, options.size, lookup, sample, dense);
     const cell: StarMadeBlockLightVolumeCell = {
       position,
+      directionalColors: gather.sideColors,
       gather: [gather.red, gather.green, gather.blue],
       lightDirection: gather.lightDirection,
       occlusion: gather.occlusion,
@@ -894,7 +950,7 @@ export function computeStarMadeBlockLightVolume(options: StarMadeBlockLightVolum
       ] as const),
       sideLightDirections: starMadeElementDirections.map(() => gather.lightDirection)
     };
-    if (gather.sideColors) cellDirectionalColors.set(cell, gather.sideColors);
+
     cells.push(cell);
   }
 
@@ -1366,7 +1422,7 @@ export function computeStarMadeLodBlockLightFromVolume(options: {
     if (!data) return [0, 0, 0];
     // A caller can also supply a volume assembled from public cell data.
     const cell = getStarMadeBlockLightVolumeCell(options.volume, donor)!;
-    const directional = cellDirectionalColors.get(cell)?.[side] ?? data;
+    const directional = cell.directionalColors?.[side] ?? data;
     return [Math.min(data[0], directional[0]), Math.min(data[1], directional[1]), Math.min(data[2], directional[2])];
   });
   return { ...lighting, axisLight };
@@ -1544,11 +1600,32 @@ function toGridRay(dirX: number, dirY: number, dirZ: number, pointCount: number)
   return { points, depths };
 }
 
+// Bounded direct lookup for compact hulls. Preserve sparse coordinates and
+// external blockers without allocating in proportion to empty space.
+function denseVoxelGrid(size: StarMadeGridPoint3, lookup: StarMadeBlockLightVoxelLookup) {
+  const count = size[0] * size[1] * size[2];
+  if (!size.every(Number.isSafeInteger) || count > 2_000_000) return;
+  const solids = new Array<StarMadeBlockLightSolid>(count);
+  const sources = new Array<StarMadeBlockLightSource>(count);
+  const index = ([x,y,z]: StarMadeGridPoint3) => (z * size[1] + y) * size[0] + x;
+  for (const solid of lookup.solids.values()) {
+    if (!isInsideVolume(size,solid.position) || !solid.position.every(Number.isInteger)) return;
+    solids[index(solid.position)] = solid;
+  }
+  for (const source of lookup.sources.values()) {
+    const pos = sourcePosition(source);
+    if (!isInsideVolume(size,pos) || !pos.every(Number.isInteger)) return;
+    sources[index(pos)] = source;
+  }
+  return {solids,sources};
+}
+
 function gatherLightForAirBlock(
   airPosition: StarMadeGridPoint3,
   size: StarMadeGridPoint3,
   lookup: StarMadeBlockLightVoxelLookup,
-  sample: StarMadeOcclusionSample
+  sample: StarMadeOcclusionSample,
+  dense: ReturnType<typeof denseVoxelGrid>
 ): {
   readonly red: number;
   readonly green: number;
@@ -1575,13 +1652,20 @@ function gatherLightForAirBlock(
     let collided = false;
 
     for (let index = 0, depthIndex = 0; index < ray.points.length; index += 3, depthIndex++) {
-      const position = [
-        airPosition[0] + ray.points[index],
-        airPosition[1] + ray.points[index + 1],
-        airPosition[2] + ray.points[index + 2]
-      ] as const;
-      const key = voxelKey(position);
-      const source = lookup.sources.get(key);
+      const x = airPosition[0] + ray.points[index];
+      const y = airPosition[1] + ray.points[index + 1];
+      const z = airPosition[2] + ray.points[index + 2];
+      let source, solid;
+      if (dense) {
+        if (x < 0 || y < 0 || z < 0 || x >= size[0] || y >= size[1] || z >= size[2]) break;
+        const address = (z * size[1] + y) * size[0] + x;
+        source = dense.sources[address];
+        solid = dense.solids[address];
+      } else {
+        const key = surfaceLightVoxelKey(x,y,z);
+        source = lookup.sources.get(key);
+        solid = lookup.solids.get(key);
+      }
       const passableInitialInnerLightStep = Boolean(
         innerLightFilter &&
         depthIndex === 0 &&
@@ -1607,18 +1691,17 @@ function gatherLightForAirBlock(
         lightDirection[2] += factor * ray.points[index + 2];
 
         if (isRayBlockingVoxel(source) && !passableInitialInnerLightStep &&
-          rayHitsSolidGeometry(lookup.solids.get(key)?.occlusionTriangles, lookup, ray, depthIndex)) {
+          rayHitsSolidGeometry(solid?.occlusionTriangles, lookup, ray, depthIndex)) {
           collided = true;
           break;
         }
       } else {
-        const solid = lookup.solids.get(key);
         if (solid && isRayBlockingVoxel(solid) && !passableInitialInnerLightStep &&
           rayHitsSolidGeometry(solid.occlusionTriangles, lookup, ray, depthIndex)) {
           collided = true;
           break;
         }
-        if (!isInsideVolume(size, position)) break;
+        if (!dense && !isInsideVolume(size, [x,y,z])) break;
       }
     }
 

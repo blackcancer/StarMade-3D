@@ -173,3 +173,67 @@ texture frame and context restoration. `isanth.html?shadowCache=0` forces a dept
 draw on each frame. Depth resolution, bias, receiver-plane correction and filtering
 are identical in both modes. `STARMADE_SHADOW_BENCHMARK=1 npm run test:isanth:views`
 reports paired timings for reused and forced passes on the same scene.
+
+## Geometry host
+
+Install `starmade-decoder@^2.5.0` alongside the library in Node. The browser
+entry and the existing filesystem LOD entry remain independent of this peer.
+
+```js
+import { BlueprintGeometryHost, GeometryView, applyInspectionUpdate } from 'starmade-3d/node/geometry';
+import { streamStarMadePackedInspection, encodeStarMadeInspectionFrame } from 'starmade-3d';
+
+const host = new BlueprintGeometryHost('/private/viewer-cache');
+const view = new GeometryView();
+view.focus({x: 40, y: 20, z: 40});
+const source = '/game/blueprints/Isanth Type-PNR-25-B';
+const controller = new AbortController();
+try {
+  const events = host.stream(source, {view, parallel: true, signal: controller.signal});
+  for await (const event of streamStarMadePackedInspection(events)) {
+    await sendFrame(encodeStarMadeInspectionFrame(event)); // host-provided, await drain
+  }
+
+  // Optional live inspection session. Keep the receiver's acknowledged ID.
+  const first = await host.refresh(source, null, null);
+  const scene = applyInspectionUpdate(null, first.update);
+  const next = await host.refresh(source, first.revision, scene.revision.id);
+  const updated = applyInspectionUpdate(scene, next.update);
+  if (!updated) throw new Error('Request a full revision with a null receiver ID');
+} finally {
+  await host.close(); // at application shutdown, after active requests finish
+}
+```
+
+- One host owns one private cache directory. Defaults are two lazy workers,
+  512 KiB of active decode buffers per lane, 32 MiB for resident words and
+  256 MiB for disk entries. Metadata, pending output and retained scenes use
+  additional memory. A concurrent request uses direct decoding if the pool is
+  occupied. Decoder keys grids by record content and settings. The Vite host
+  uses `validation/segments-<port>` or `STARMADE_SEGMENT_CACHE`. Supply a
+  writable private location outside the game and served files.
+- Give each stream its own view. Call `focus(point)` again to reorder pending
+  work in blueprint coordinates, including child world offsets. Both region
+  and slot bounds are scheduling hints. Unknown addresses stay eligible.
+  A second argument in blocks limits the radius. Consume filtered events
+  directly through `host.stream` and check the terminal status. Partial data
+  cannot seed a full revision or a completed inspection stream. Cancel using
+  the signal, then restart to recover previously skipped regions.
+- The packed adapter expects a folder or archive with entity metadata. For
+  loose SMD3 use the host stream directly. `readStarMadePackedInspectionStream`
+  returns independently transferable grids. Transfer a segment's
+  `words.buffer` only after the sender has finished reading it. The original
+  `readStarMadeInspectionStream` still expands sparse blocks for meshing.
+- Revisions retain complete SDK metadata and grids. Use structured clone for
+  trusted Node peers, preserving maps, typed arrays and bigint timestamps.
+  Never detach retained revision buffers. A mismatched sender base forces a
+  full snapshot. Receivers reject stale deltas with null. Replaced and patched
+  grids are expanded again. Unchanged sparse grids retain identity and removed
+  grids disappear. Refresh reads the source to detect changes. The host remains
+  responsible for rebuilding affected meshes, neighbours and lighting.
+- The demo uses direct decoding on Isanth and two workers on Trade Outpost.
+  Both request complete, stable-order frames, in parallel with assets. The
+  preview and detailed bake can overlap. `receiveMs` measures consumption
+  after asset setup, `totalMs` includes the pending preview, and Resource Timing
+  measures the HTTP request. Camera filtering and revision exchange are opt-in
+  Node APIs. Reloading the page always requests a complete v1 stream.

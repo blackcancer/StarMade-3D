@@ -1,6 +1,6 @@
 {
   "name": "starmade-3d",
-  "version": "1.2.0",
+  "version": "1.4.0",
   "description": "Clean TypeScript 3D interpretation library for StarMade assets.",
   "type": "module",
   "private": false,
@@ -16,6 +16,10 @@
     "./node": {
       "types": "./dist/node/lodCache.d.ts",
       "import": "./dist/node/lodCache.js"
+    },
+    "./node/geometry": {
+      "types": "./dist/node/geometry.d.ts",
+      "import": "./dist/node/geometry.js"
     }
   },
   "files": [
@@ -37,7 +41,10 @@
     "docs/blueprint-lod.md",
     "docs/performance-2026-12-11.md",
     "docs/v1.1.0-validation.md",
-    "docs/v1.2.0-validation.md"
+    "docs/v1.2.0-validation.md",
+    "docs/viewer.md",
+    "docs/v1.3.0-validation.md",
+    "docs/v1.4.0-validation.md"
   ],
   "scripts": {
     "build": "node node_modules/typescript/bin/tsc -p tsconfig.build.json",
@@ -69,6 +76,7 @@
     "release:check": "node scripts/release-check.mjs",
     "prepublishOnly": "npm run release:check",
     "release:qualify": "node scripts/release-qualify.mjs",
+    "test:viewer": "node scripts/viewer-benchmark.mjs interactions",
     "test:isanth:views": "node scripts/isanth-views-check.mjs",
     "test:display": "node scripts/display-check.mjs",
     "lod:prepare": "npm run build && node scripts/prepare-blueprint-lod.mjs",
@@ -107,6 +115,12 @@
     "docking"
   ],
   "peerDependencies": {
-    "three": "^0.164.1"
+    "three": "^0.164.1",
+    "starmade-decoder": "^2.5.0"
+  },
+  "peerDependenciesMeta": {
+    "starmade-decoder": {
+      "optional": true
+    }
   }
 }

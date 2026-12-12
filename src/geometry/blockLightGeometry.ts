@@ -3,7 +3,7 @@ import {
   getStarMadeBlockLightFaceLight,
   getStarMadeBlockLightFaceVertexLights,
   getStarMadeBlockLightShapeFaceVertexLight,
-  type createStarMadeSurfaceLightSampler,
+  type StarMadeSurfaceLightSampler,
   type StarMadeBlockLightVolume,
   type StarMadeGridPoint3
 } from "../starmade/blockLighting.js";
@@ -42,7 +42,7 @@ export interface StarMadeBlockLightGeometryOptions {
    */
   readonly occlusionFloor?: number;
   /** Direct light at vertices of recessed and angled faces. */
-  readonly surfaceLight?: ReturnType<typeof createStarMadeSurfaceLightSampler>;
+  readonly surfaceLight?: StarMadeSurfaceLightSampler;
   /** Clear baked vertex RGB where a separate face atlas provides local light. */
   readonly faceLightAtlas?: boolean;
 }

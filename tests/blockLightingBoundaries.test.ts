@@ -68,12 +68,17 @@ describe("block light sampling at boundaries", () => {
     expect(direct(point, normal, target)).toEqual([0, 0, 0]);
     const withBounce = (obstacle?: StarMadeBlockLightSolid) => createStarMadeSurfaceLightSampler(scene(obstacle), { bounceAlbedo: 0.65 });
     const blue = withBounce()(point, normal, target);
+    const report = withBounce().inspect(point, normal, target);
+    expect(report.indirect).toEqual(blue);
+    expect(report.direct).toEqual([0,0,0]);
+    expect(report.rays.some(ray => ray.kind === 'bounce')).toBe(true);
     expect(blue[0]).toBe(0);
     expect(blue[2]).toBeGreaterThan(.005);
     expect(blue[1]).toBeCloseTo(blue[2] * .6);
     const solid: StarMadeBlockLightSolid = { position: [2, 2, 3], occlusionTriangles: [
       [[-.4, -.4, 0], [.4, -.4, 0], [0, .4, 0]]
     ] };
+    expect(withBounce(solid).inspect(point, normal, target).rays.some(ray => ray.blocker?.[2] === 3)).toBe(true);
     expect(withBounce(solid)(point, normal, target)).toEqual([0, 0, 0]);
   });
 
@@ -101,6 +106,11 @@ describe("block light sampling at boundaries", () => {
     ]};
     const sample = make([grate]);
     const receive = (sampler: typeof sample, z: number) => sampler([4,2,z], [-1,0,0], [4,2,2])[2];
+    expect(sample.inspect([4,2,2],[-1,0,0],[4,2,2]).rays[0].blocker).toEqual([3,2,2]);
+    const through = sample.inspect([4,2,2.35],[-1,0,0],[4,2,2]);
+    expect(through.direct).toEqual(through.total);
+    expect(through.rays[0].contribution[2]).toBeGreaterThan(.1);
+    expect(make([{position:[3,2,2]}]).inspect([4,2,2],[-1,0,0],[4,2,2]).rays[0].blocker).toEqual([3,2,2]);
     expect(receive(sample, 2)).toBe(0);
     expect(receive(make([grate], true), 2)).toBeCloseTo(.13, 1);
     expect(receive(sample, 2.35)).toBeGreaterThan(.1);

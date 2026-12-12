@@ -19,7 +19,7 @@ import {
 } from "./blockLightScene.js";
 import {
   computeStarMadeLodBlockLightFromVolume,
-  createStarMadeSurfaceLightSampler,
+  type StarMadeSurfaceLightSampler,
   withStarMadeLodSunOcclusionFloor,
   type StarMadeBlockLightVolume,
   type StarMadeGridPoint3,
@@ -76,7 +76,7 @@ export interface StarMadeLodInstanceOptions {
   /** Scene sun for material lighting. */
   readonly sun?: StarMadeSceneSunOptions;
   /** Direct local light evaluated at each rendered vertex. Reuse the sampler for all models in the volume. */
-  readonly surfaceLight?: ReturnType<typeof createStarMadeSurfaceLightSampler>;
+  readonly surfaceLight?: StarMadeSurfaceLightSampler;
 }
 
 export interface StarMadeLodPrototypeLoadResult {

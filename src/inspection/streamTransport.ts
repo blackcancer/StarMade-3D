@@ -1,12 +1,12 @@
-import { segmentFromStarMadeWords, type StarMadeInspectionStreamEvent } from './streaming.js';
+import { unpackInspectionEvents, validatePackedSegment, type PackedInspectionEvent, type StarMadeInspectionStreamEvent } from './streaming.js';
 
 const MAX_HEADER = 1024 * 1024;
 const WORD_BYTES = 32768 * 4;
 /** Framing v1: uint32 LE JSON length, uint32 LE word length, UTF-8 metadata, then uint32 LE words. */
-export function encodeStarMadeInspectionFrame(event: StarMadeInspectionStreamEvent): Uint8Array {
+export function encodeStarMadeInspectionFrame(event: StarMadeInspectionStreamEvent | PackedInspectionEvent): Uint8Array {
   const { kind } = event;
   const metadata = kind === 'segment'
-    ? { kind, entityId: event.entityId, headerVersion: event.headerVersion, x: event.segment.x, y: event.segment.y, z: event.segment.z, version: event.segment.version, lastChanged: event.segment.lastChanged }
+    ? { kind, entityId: event.entityId, headerVersion: event.headerVersion, x: event.segment.x, y: event.segment.y, z: event.segment.z, version: event.segment.version, lastChanged: event.segment.lastChanged?.toString() }
     : event;
   const header = new TextEncoder().encode(JSON.stringify(metadata));
   if (header.length > MAX_HEADER) throw new Error('Stream metadata exceeds 1 MiB');
@@ -15,7 +15,11 @@ export function encodeStarMadeInspectionFrame(event: StarMadeInspectionStreamEve
   view.setUint32(0, header.length, true); view.setUint32(4, bytes.length - 8 - header.length, true);
   bytes.set(header, 8);
   if (kind === 'segment') {
-    event.segment.blocks.forEach((b, i) => {
+    if ('words' in event.segment) {
+      validatePackedSegment(event.segment);
+      const { words } = event.segment;
+      for (let i = 0; i < words.length; i++) view.setUint32(8 + header.length + i * 4, words[i], true);
+    } else event.segment.blocks.forEach((b, i) => {
       view.setUint32(8 + header.length + i * 4, b.type | (b.hp << 13) | (Number(b.active) << 20) | (b.orientation << 21) | ((b.extra ?? 0) << 26), true);
     });
   }
@@ -23,7 +27,7 @@ export function encodeStarMadeInspectionFrame(event: StarMadeInspectionStreamEve
 }
 
 /** Consume bounded frames with backpressure. Missing/truncated completion is always an error. */
-export async function* readStarMadeInspectionStream(source: AsyncIterable<Uint8Array>, signal?: AbortSignal): AsyncGenerator<StarMadeInspectionStreamEvent> {
+export async function* readStarMadePackedInspectionStream(source: AsyncIterable<Uint8Array>, signal?: AbortSignal): AsyncGenerator<PackedInspectionEvent> {
   const iterator = source[Symbol.asyncIterator]();
   let chunk: Uint8Array = new Uint8Array(0);
   let offset = 0, complete = false;
@@ -63,7 +67,10 @@ export async function* readStarMadeInspectionStream(source: AsyncIterable<Uint8A
         if (!bytes) throw new Error('Missing stream payload');
         const words = new Uint32Array(32768), data = new DataView(bytes.buffer);
         for (let i = 0; i < words.length; i++) words[i] = data.getUint32(i * 4, true);
-        yield { kind: 'segment', entityId: event.entityId, headerVersion: event.headerVersion, segment: segmentFromStarMadeWords({ ...event, words }) };
+        const { x, y, z, version, lastChanged } = event;
+        const segment = { x, y, z, version, lastChanged, words };
+        validatePackedSegment(segment);
+        yield { kind: 'segment', entityId: event.entityId, headerVersion: event.headerVersion, segment };
       } else {
         if (wordsLength || (event.kind !== 'entity' && event.kind !== 'end')) throw new Error('Invalid stream event');
         if (event.kind === 'end') {
@@ -78,4 +85,8 @@ export async function* readStarMadeInspectionStream(source: AsyncIterable<Uint8A
   } finally {
     await iterator.return?.();
   }
+}
+
+export function readStarMadeInspectionStream(source: AsyncIterable<Uint8Array>, signal?: AbortSignal) {
+  return unpackInspectionEvents(readStarMadePackedInspectionStream(source, signal));
 }
