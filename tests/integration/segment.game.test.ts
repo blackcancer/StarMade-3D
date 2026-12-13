@@ -10,14 +10,15 @@ import { requireStarMadeDirectory } from "../helpers/gameInstallation";
 const starmadeDir = requireStarMadeDirectory();
 const isanthFixturePath = join(starmadeDir, "blueprints/Isanth Type-PNR-25-B/DATA/Isanth Type-PNR-25-B.0.0.0.smd3");
 const isanthCFixturePath = join(starmadeDir, "blueprints/Isanth Type-PNR-25-C/DATA/Isanth Type-PNR-25-C.0.0.0.smd3");
+const config = SMToolConfig.fromData({ starmadeDir, worldDir: "world0" });
+const realBlockDefinitions = new Map(
+  BlockConfig.load(config).all.map((block) => [block.id, blockDefinitionFromConfig(block)] as const)
+);
+
 // These are fixture/geometry checks, NOT proof of in-game pixel parity.
 describe("Installed game blueprint integration", () => {
 it("meshes the real Isanth Type-PNR-25-B SMD3 fixture from StarMade-Decoder output", () => {
     const smd3 = parseSmd3(readFileSync(isanthFixturePath));
-    const config = SMToolConfig.fromData({ starmadeDir, worldDir: "world0" });
-    const realBlockDefinitions = new Map(
-      BlockConfig.load(config).all.map((block) => [block.id, blockDefinitionFromConfig(block)] as const)
-    );
     const atlasLayout = createStarMadeCubeAtlasLayout(64);
 
     expect(smd3.segments).toHaveLength(2);
@@ -77,10 +78,6 @@ it("meshes the real Isanth Type-PNR-25-B SMD3 fixture from StarMade-Decoder outp
   });
 it("meshes the Isanth-C SMD3 fixture with opaque/blended batch separation", () => {
     const smd3 = parseSmd3(readFileSync(isanthCFixturePath));
-    const config = SMToolConfig.fromData({ starmadeDir, worldDir: "world0" });
-    const realBlockDefinitions = new Map(
-      BlockConfig.load(config).all.map((block) => [block.id, blockDefinitionFromConfig(block)] as const)
-    );
     const atlasLayout = createStarMadeCubeAtlasLayout(64);
 
     expect(smd3.segments).toHaveLength(2);
@@ -126,10 +123,6 @@ it("meshes the Isanth-C SMD3 fixture with opaque/blended batch separation", () =
   });
 it("P2 reference: Isanth-B segment geometry matches StarMade-Open face-count contract", () => {
     const smd3 = parseSmd3(readFileSync(isanthFixturePath));
-    const config = SMToolConfig.fromData({ starmadeDir, worldDir: "world0" });
-    const realBlockDefinitions = new Map(
-      BlockConfig.load(config).all.map((block) => [block.id, blockDefinitionFromConfig(block)] as const)
-    );
     const atlasLayout = createStarMadeCubeAtlasLayout(64);
 
     let totalVerts = 0;
@@ -168,15 +161,13 @@ it("P2 reference: Isanth-B segment geometry matches StarMade-Open face-count con
 it("Isanth-B geometry generation completes in reasonable time", async () => {
       // P6 exit criteria: large scenes remain responsive
       const smd3 = parseSmd3(readFileSync(isanthFixturePath));
-      const config = SMToolConfig.fromData({ starmadeDir, worldDir: "world0" });
-      const defs = new Map(BlockConfig.load(config).all.map(b => [b.id, blockDefinitionFromConfig(b)] as const));
       const atlasLayout = createStarMadeCubeAtlasLayout(64);
 
       const start = Date.now();
       let totalVerts = 0;
       for (const segment of smd3.segments) {
         const batches = createStarMadeEncodedSegmentGeometryBatches({
-          segment, blockDefinitions: defs, neighborSegments: smd3.segments, starMadeAtlasLayout: atlasLayout
+          segment, blockDefinitions: realBlockDefinitions, neighborSegments: smd3.segments, starMadeAtlasLayout: atlasLayout
         });
         totalVerts += batches.opaque.getAttribute("position").count;
         totalVerts += batches.blended.getAttribute("position").count;

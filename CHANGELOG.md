@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.1 — 2026-12-13
+
+- Keep inclined faces and recessed slab surfaces when an adjacent cell is solid.
+  Invalidate previously baked meshes so the fix applies on reload.
+- Forward Decoder segment options through the Node geometry host. Use
+  StarMade-Decoder 2.5.1 and its catalogue style table to recover orientations
+  from dense SMD3 v2 records. Rebuild streams that discarded the extra bit.
+- Preserve nested docks with repeated local names in the streaming example.
+- Document [server blueprint validation](docs/v1.4.1-validation.md).
+
 ## 1.4.0 — 2026-12-12
 
 - Pin the development and CI integration to StarMade-Decoder 2.5.0 at `969aff6`.

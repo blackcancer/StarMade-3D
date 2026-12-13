@@ -15,9 +15,10 @@ function loadRealBlockConfig(): ReturnType<typeof BlockConfig.load> {
   return BlockConfig.load(config);
 }
 
+const blockConfig = loadRealBlockConfig();
+
 describe("StarMade-Decoder BlockConfig integration", () => {
   it("loads real StarMade BlockConfig render fields as a dev/test dependency", () => {
-    const blockConfig = loadRealBlockConfig();
     const block = blockConfig.getByName("Grey Basic Armor") ?? blockConfig.all[0];
 
     expect(block).toBeDefined();
@@ -30,7 +31,6 @@ describe("StarMade-Decoder BlockConfig integration", () => {
   });
 
   it("uses Decoder BlockElementInfo as the preferred render metadata boundary", () => {
-    const blockConfig = loadRealBlockConfig();
     const shipCoreInfo = blockConfig.getElementInfoById(1);
     const whiteRodLightInfo = blockConfig.getElementInfoByName("White Rod Light");
     const resourceInfo = blockConfig.elementInfo.find((info) => info.render.resourceInjection.usesOverlay);
@@ -58,7 +58,6 @@ describe("StarMade-Decoder BlockConfig integration", () => {
   });
 
   it("loads real LOD model names and far-render style separately", () => {
-    const blockConfig = loadRealBlockConfig();
     const block = blockConfig.getByName("White Rod Light");
 
     expect(block).toBeDefined();
@@ -71,7 +70,6 @@ describe("StarMade-Decoder BlockConfig integration", () => {
   });
 
   it("normalizes every real block texture into StarMade layer/local atlas codes", () => {
-    const blockConfig = loadRealBlockConfig();
     const renderBlocks = blockConfig.elementInfo.map((info) => blockDefinitionFromElementInfo(info));
 
     expect(renderBlocks.length).toBeGreaterThan(1000);
@@ -99,7 +97,6 @@ describe("StarMade-Decoder BlockConfig integration", () => {
   });
 
   it("uses native catalogue animation flags without a hard-coded block-ID exclusion", () => {
-    const blockConfig = loadRealBlockConfig();
     const renderBlocks = blockConfig.elementInfo.map((info) => blockDefinitionFromElementInfo(info));
     const shipCore = renderBlocks.find((block) => block.id === 1);
     const mineCore = renderBlocks.find((block) => block.id === 37);
@@ -125,7 +122,6 @@ describe("StarMade-Decoder BlockConfig integration", () => {
   });
 
   it("matches StarMade resource overlay offsets for Decoder-enriched resource-injection blocks", () => {
-    const blockConfig = loadRealBlockConfig();
     const resourceBlocks = blockConfig.elementInfo
       .map((info) => blockDefinitionFromElementInfo(info))
       .filter((block) => block.resourceInjectionIndex > 0);

@@ -16,11 +16,18 @@ export async function loadStreamingBlueprint(response: Response, signal: AbortSi
       }
     } finally { await reader.cancel(); reader.releaseLock(); }
   }
+  const sceneNames = new Set<string>();
   const entities = new Map<string, InspectionBlueprintNode & { segments: SegmentDataLike[]; headerVersion: number; usedSlots: number }>();
   for await (const event of readStarMadeInspectionStream(chunks(), signal)) {
     if (event.kind === 'entity') {
       if (entities.has(event.node.id) || (event.node.parentId && !entities.has(event.node.parentId))) throw new Error('Invalid streamed hierarchy');
-      entities.set(event.node.id, { ...event.node, segments: [] });
+      // Nested docks can reuse a local name (ATTACHED_0/ATTACHED_0).
+      // Keep the hierarchy IDs unchanged and disambiguate only the scene keys.
+      let name = event.node.name;
+      if (sceneNames.has(name)) name = event.node.id;
+      while (sceneNames.has(name)) name = '#' + name;
+      sceneNames.add(name);
+      entities.set(event.node.id, { ...event.node, name, segments: [] });
     } else if (event.kind === 'segment') {
       const node = entities.get(event.entityId);
       if (!node) throw new Error('Unknown streamed entity');

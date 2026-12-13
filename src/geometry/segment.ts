@@ -97,7 +97,11 @@ const JAVA_RANDOM_MULTIPLIER = 0x5DEECE66Dn;
 const JAVA_RANDOM_ADDEND = 0xBn;
 const JAVA_RANDOM_MASK = (1n << 48n) - 1n;
 const oppositeSide = [BACK, FRONT, BOTTOM, TOP, LEFT, RIGHT] as const;
-const visibilityBlockerSidesCache = new WeakMap<BlockDefinition, Map<number, readonly number[]>>();
+interface ShapeVisibility {
+  blockers: number[];
+  interior: Set<number>;
+}
+const shapeVisibilityCache = new WeakMap<BlockDefinition, Map<number, ShapeVisibility>>();
 
 export function createStarMadeEncodedSegmentGeometry(
   options: StarMadeEncodedSegmentGeometryOptions
@@ -305,7 +309,11 @@ function visibleSidesForBlock(
 ): readonly boolean[] {
   const sourceVisibleSides = sourceVisibleSidesForBlock(context.blockDefinition, context.block.orientation);
 
-  return faceOffsets.map((_, side) => {
+  const definition = context.blockDefinition;
+  const shape = definition && (definition.slab > 0 || isStarMadeSolidBlockStyle(definition.blockStyle))
+    ? shapeVisibility(definition, normalizeOrientation(context.block.orientation)) : undefined;
+
+  const visible = faceOffsets.map((_, side) => {
     if (!sourceVisibleSides[side]) {
       return false;
     }
@@ -321,8 +329,13 @@ function visibleSidesForBlock(
       neighborBlockDefinition
     };
 
-    return options.isFaceVisible?.(faceContext) ?? defaultFaceVisible(faceContext);
+    // A texture side may describe an inclined plane or the inset end of
+    // a slab. Neither can be covered by the cell across that boundary.
+    return options.isFaceVisible?.(faceContext) ?? (shape?.interior.has(side) || defaultFaceVisible(faceContext));
   });
+  // Hepta has a seventh source face, independent of all six neighbours.
+  if (shape?.interior.has(6)) visible.push(true);
+  return visible;
 }
 
 function sourceVisibleSidesForBlock(
@@ -438,30 +451,30 @@ function starMadeVisibilityBlockerSidesForBlock(
     return [];
   }
 
-  let byOrientation = visibilityBlockerSidesCache.get(blockDefinition);
+  return shapeVisibility(blockDefinition, orientation).blockers;
+}
 
+function shapeVisibility(block: BlockDefinition, orientation: number): ShapeVisibility {
+  let byOrientation = shapeVisibilityCache.get(block);
   if (!byOrientation) {
     byOrientation = new Map();
-    visibilityBlockerSidesCache.set(blockDefinition, byOrientation);
+    shapeVisibilityCache.set(block, byOrientation);
   }
-
-  const normalizedOrientation = modulo(Math.trunc(orientation), 24);
-  const cached = byOrientation.get(normalizedOrientation);
-
-  if (cached) {
-    return cached;
-  }
-
-  const sides: number[] = [];
-
-  for (const face of createStarMadeEncodedCubeShapeFaces({ block: blockDefinition, orientation: normalizedOrientation })) {
-    if (face.fullAxisSide !== null && !sides.includes(face.fullAxisSide)) {
-      sides.push(face.fullAxisSide);
+  const cached = byOrientation.get(orientation);
+  if (cached) return cached;
+  const blockers: number[] = [];
+  const interior = new Set<number>();
+  for (const face of createStarMadeEncodedCubeShapeFaces({ block, orientation })) {
+    if (!face.surface) continue;
+    if (face.fullAxisSide !== null) blockers.push(face.fullAxisSide);
+    const offset = faceOffsets[face.sourceSide];
+    if (!offset || !face.vertices.every(([x, y, z]) => x * offset[0] + y * offset[1] + z * offset[2] === 1)) {
+      interior.add(face.sourceSide);
     }
   }
-
-  byOrientation.set(normalizedOrientation, sides);
-  return sides;
+  const result = { blockers, interior };
+  byOrientation.set(orientation, result);
+  return result;
 }
 
 function starMadeSlabVisibilityBlockerSide(orientation: number): number {

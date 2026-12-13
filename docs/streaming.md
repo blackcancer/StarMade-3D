@@ -176,7 +176,7 @@ reports paired timings for reused and forced passes on the same scene.
 
 ## Geometry host
 
-Install `starmade-decoder@^2.5.0` alongside the library in Node. The browser
+Install `starmade-decoder@^2.5.1` alongside the library in Node. The browser
 entry and the existing filesystem LOD entry remain independent of this peer.
 
 ```js
@@ -204,6 +204,29 @@ try {
   await host.close(); // at application shutdown, after active requests finish
 }
 ```
+
+### Legacy SMD3 v2 orientation
+
+For v2 records, use `createSmd3V2Styles` from Decoder 2.5.1 or later. Build the style table from
+the same installation as the viewer. Pass it to both `stream` and every
+`refresh` call, including calls that reuse a cache.
+
+```js
+import { BlockConfig, SMToolConfig, createSmd3V2Styles } from 'starmade-decoder';
+
+const catalogue = BlockConfig.load(SMToolConfig.fromData({
+  starmadeDir: '/game', worldDir: 'world0'
+}));
+const segmentOptions = { v2Styles: createSmd3V2Styles(catalogue) };
+const events = host.stream(source, { segmentOptions, parallel: true });
+const first = await host.refresh(source, null, null, { segmentOptions });
+```
+
+Decoder uses the extra bit for styles 2, 4, 5 and 6. A stream that already
+discarded that bit cannot be repaired by rotating the mesh. Regenerate
+such streams from the original SMD3 files and invalidate downstream caches.
+
+### Cache and selection
 
 - One host owns one private cache directory. Defaults are two lazy workers,
   512 KiB of active decode buffers per lane, 32 MiB for resident words and

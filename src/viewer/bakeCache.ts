@@ -13,7 +13,7 @@ async function fingerprint(input: BakeInput) {
   })]);
   const json = JSON.stringify([blocks,[...blockDefinitions],[...triangles],[...renderedLodBlockKeys],layout,occlusionFloor]);
   const hash = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(json));
-  return 'native-v1:' + Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2,'0')).join('');
+  return 'native-v2:' + Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2,'0')).join('');
 }
 
 function openCache(factory: IDBFactory) {

@@ -115,3 +115,23 @@ it('keeps the v1 wire representation and transfers all packed words without spar
   expect(transferred.segment.words[33]).toBe(words[33]);
   expect(() => encodeStarMadeInspectionFrame(event)).toThrow('Invalid compact segment');
 });
+
+it('keeps nested ATTACHED_0 docks distinct in the detailed preview', async () => {
+  const { loadStreamingBlueprint } = await import('../examples/visual-test/streamingBlueprint.js');
+  const child = { ...root, path: 'ship/ATTACHED_0', parentPath: 'ship', name: 'ATTACHED_0' };
+  const nested = { ...child, path: child.path + '/ATTACHED_0', parentPath: child.path };
+  const frames = await collect(streamStarMadePackedInspection(sequence([
+    root, child, { ...segment, entityPath: child.path },
+    nested, { ...segment, entityPath: nested.path }, end
+  ])));
+  const response = new Response(Buffer.concat(frames.map(frame => encodeStarMadeInspectionFrame(frame))));
+  const seen: string[] = [];
+  const scene = await loadStreamingBlueprint(response, new AbortController().signal, async node => {
+    seen.push(node.name);
+  });
+  expect(seen).toEqual(['ATTACHED_0', nested.path]);
+  expect(scene.entities.map(node => node.name)).toEqual(['root', ...seen]);
+  expect(scene.entities[0].label).toBe('ship');
+  expect(scene.entities[2].parentId).toBe(child.path);
+  expect(scene.entities.map(node => node.segments.length)).toEqual([0, 1, 1]);
+});

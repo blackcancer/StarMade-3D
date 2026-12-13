@@ -1,11 +1,11 @@
-# Public API and compatibility — 1.4.0
+# Public API and compatibility — 1.4.1
 
 The package is ESM, with declarations at its root export `starmade-3d`. Runtime
 exports from `src/index.ts` and their declaration types are the supported browser
 API. GitHub Packages uses the equivalent `@blackcancer/starmade-3d` name. The
 separate `/node` export exposes the filesystem LOD cache API
 and its types; it is supported in Node and does not enter the browser module graph.
-The optional `/node/geometry` entry requires StarMade-Decoder ^2.5.0 in the Node host.
+The optional `/node/geometry` entry requires StarMade-Decoder ^2.5.1 in the Node host.
 Deep imports are not exported and private helper implementation is not a contract.
 Breaking changes to supported signatures, coordinate conventions, ownership or raw
 state preservation require a major version. Additive APIs and fixes use minor/patch

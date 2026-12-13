@@ -167,3 +167,26 @@ describe('Encoded cube boundary contracts',()=>{
     expect(createStarMadeEncodedGeometryFromBuffers(buffers).userData.starMadeFaceDrawBucketCounts[7]).toBe(1);
   });
 });
+
+describe('Partial blocks next to solid neighbours', () => {
+  it.each([1,2,4,5])('retains the interior slopes of style %i under all six neighbours', blockStyle => {
+    const shape=blockDefinitionFromConfig({id:2,name:'shape',blockStyle});
+    for(let orientation=0;orientation<24;orientation++) {
+      const seg=segment([[16,16,16,2,orientation],[16,16,15,1],[16,16,17,1],[16,15,16,1],
+        [16,17,16,1],[15,16,16,1],[17,16,16,1]]);
+      const actual=build(seg,[armor,shape],{isBlockMeshed:c=>c.block.type===2});
+      const slopes=createStarMadeEncodedCubeShapeFaces({block:shape,orientation})
+        .filter(f=>f.surface && f.normal.filter(n=>n!==0).length>1);
+      expect(slopes.length).toBeGreaterThan(0);
+      expect(actual.userData.starMadeFaceSourceSides).toEqual(slopes.map(f=>f.sourceSide));
+    }
+  });
+
+  it('keeps the recessed face across a segment boundary and honors explicit overrides',()=>{
+    const slab=blockDefinitionFromConfig({id:2,name:'slab',slab:2});
+    const seg=segment([[16,16,31,2,0]]);
+    const neighborSegments=[segment([[16,16,0,1]],[0,0,32])];
+    expect(build(seg,[armor,slab],{neighborSegments}).index!.count).toBe(36);
+    expect(build(seg,[armor,slab],{neighborSegments,isFaceVisible:()=>false}).index!.count).toBe(0);
+  });
+});

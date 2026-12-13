@@ -28,7 +28,7 @@ export class GeometryView {
   }
 }
 
-type Request = Pick<GeometryOptions, 'signal' | 'onProgress'> & { view?: GeometryView; parallel?: boolean };
+type Request = Pick<GeometryOptions, 'signal' | 'onProgress' | 'segmentOptions'> & { view?: GeometryView; parallel?: boolean };
 
 /** A single writer per cache directory. Busy workers never block another viewer. */
 export class BlueprintGeometryHost {
@@ -41,12 +41,12 @@ export class BlueprintGeometryHost {
     this.pool = new GeometryPool(workers);
   }
 
-  async *stream(source: string, { view, signal, parallel, onProgress }: Request = {}) {
+  async *stream(source: string, { view, signal, parallel, onProgress, segmentOptions }: Request = {}) {
     const pool = parallel && !this.busy ? this.pool : undefined;
     if (pool) this.busy = true;
     try {
       for await (const event of streamGeometry(source, {
-        pool, cache: this.cache, signal, onProgress, selection: view?.selection,
+        pool, cache: this.cache, signal, onProgress, segmentOptions, selection: view?.selection,
         workingBytes: this.pool.size * 524288
       })) {
         if (event.kind === 'entity') view?.offsets.set(event.path, event.worldOffset);
