@@ -1,4 +1,4 @@
-name: Release StarMade-3D 1.4.1
+name: Verify StarMade-3D 1.4.1 publication
 on:
   push:
     branches: [main]
@@ -6,230 +6,58 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency: release-141
+  packages: read
+  actions: read
 jobs:
-  qualify:
-    if: github.repository == 'blackcancer/StarMade-3D' && github.ref == 'refs/heads/main'
+  verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      STARMADE_DIR: ${{ github.workspace }}/game
-      STARMADE_SHADER_ROOT: ${{ github.workspace }}/StarMade-Open/src/main/resources/data/shader
-      STARMADE_OPEN_DIR: ${{ github.workspace }}/StarMade-Open
-      CHROMIUM_PATH: /tmp/starmade-chrome
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-        with:
-          path: StarMade-3D
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: blackcancer/StarMade-Decoder
-          ref: 514ad5aa4b1cb19d3547f3a004d8c9342d537c0d
-          path: StarMade-Decoder
-          persist-credentials: false
-      # This reference repository is private. No native corpus is committed here
-      # or attached to artifacts. Fork PRs require a trusted maintainer run.
-      - uses: actions/checkout@v4
-        with:
-          repository: blackcancer/StarMade-Open
-          ref: e5a3b49d86943c4d618cea6512e28fa0b95901df
-          fetch-depth: 0
-          token: ${{ secrets.STARMADE_REFERENCE_TOKEN }}
-          path: StarMade-Open
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22.16.0'
-      - name: Build pinned Decoder
-        working-directory: StarMade-Decoder
-        run: npm ci --ignore-scripts && npm run build
-      - name: Install library development dependencies
-        working-directory: StarMade-3D
-        run: npm ci --ignore-scripts
-      - name: Chromium software WebGL
-        run: |
-          printf '#!/bin/sh\nexec /usr/bin/google-chrome --no-sandbox --password-store=basic --use-mock-keychain "$@"\n' > /tmp/starmade-chrome
-          chmod +x /tmp/starmade-chrome
-      - name: Assemble native layout from the pinned private game resources
-        run: |
-          set -euo pipefail
-          mkdir "$STARMADE_DIR"
-          cd "$STARMADE_DIR"
-          resources="$STARMADE_OPEN_DIR/src/main/resources"
-          cp -a "$resources/data" .
-          # The current default ships no longer have the docked entities used by the regression suite.
-          mkdir blueprints
-          legacy=50867e4d94ea72f3d18a77c4674feeb269eda339
-          git -C "$STARMADE_OPEN_DIR" archive "$legacy:data/blueprints-npc/pirate/ships" 'Isanth Type-PNR-25-B' 'Isanth Type-PNR-25-C' | tar -xf - -C blueprints
-          cp -a "$resources/blueprints-stations" .
-          find data/textures/block -type f \( -name '*.tga' -o -name '*.png' \) -exec sh -ec 'for f do zip -qj0 "$f.zip" "$f"; done' sh {} +
-          if ! command -v magick; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends imagemagick
-            command -v convert
-            printf '#!/bin/sh\nexec /usr/bin/convert "$@"\n' > "$RUNNER_TEMP/magick"
-            chmod +x "$RUNNER_TEMP/magick"
-            echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-          fi
-      - name: Full release qualification and prepublish checks
-        working-directory: StarMade-3D
-        run: |
-          set -euo pipefail
-          test "$(node -p "require('./package.json').version")" = 1.4.1
-          npm run lod:prepare -- "$STARMADE_DIR/blueprints/Isanth Type-PNR-25-B"
-          node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 8001 --strictPort > "$RUNNER_TEMP/vite.log" 2>&1 &
-          server=$!
-          trap 'kill "$server" || true' EXIT
-          curl -fsS --retry 8 --retry-connrefused http://127.0.0.1:8001/isanth.html -o /dev/null
-          npm run release:qualify || { tail -30 "$(ls -t validation/v1.4.1/logs/*.log | head -1)"; exit 1; }
-          npm run release:check
-          mkdir "$RUNNER_TEMP/out"
-          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/out"
-          sed -n '/^## 1.4.1 /,/^## 1.4.0 /p' CHANGELOG.md | sed '1d;$d' > "$RUNNER_TEMP/out/notes.md"
-          cd "$RUNNER_TEMP/out"
-          sha256sum starmade-3d-1.4.1.tgz > SHA256SUMS
-      - uses: actions/upload-artifact@v4
-        with:
-          name: qualified-141
-          path: ${{ runner.temp }}/out/
-          if-no-files-found: error
-          retention-days: 7
-  github:
-    needs: qualify
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: qualified-141
-      - name: Require successful validation on the same revision and publish
+      - name: Check release revision, qualification and archive
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          revision=20839636db4158792e6c6403069aa0445d7f5fcd
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/v1.4.1" --jq .sha)" = "$revision"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49156145385" | jq -e --arg sha "$revision" '.head_sha == $sha and .conclusion == "success"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49156145487/jobs" | jq -e --arg sha "$revision" '[.jobs[] | select(.head_sha == $sha and .conclusion == "success") | .name] | contains(["qualify", "github", "packages"])'
+          gh release download v1.4.1 -R "$GITHUB_REPOSITORY" -p starmade-3d-1.4.1.tgz -p SHA256SUMS
+          echo '5ad03632759aef913c2b128d455dea94bb12d5a9a9d559e28fba1ab7c886bb8f  starmade-3d-1.4.1.tgz' | sha256sum -c -
           sha256sum -c SHA256SUMS
-          for i in {1..80}; do
-            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/validation.yml/runs?head_sha=$GITHUB_SHA&event=push" --jq '.workflow_runs[0].conclusion // "pending"')
-            [[ "$result" = success ]] && break
-            [[ "$result" = pending ]] || exit 1
-            sleep 15
-          done
-          test "$result" = success
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
-          if ! gh release view v1.4.1 -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create v1.4.1 -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "StarMade-3D 1.4.1" --notes-file notes.md starmade-3d-1.4.1.tgz SHA256SUMS
-          fi
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/v1.4.1" --jq .sha)" = "$GITHUB_SHA"
-          gh release download v1.4.1 -R "$GITHUB_REPOSITORY" -D verify -p '*.tgz'
-          cmp starmade-3d-1.4.1.tgz verify/starmade-3d-1.4.1.tgz
-  npmjs:
-    needs: github
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: qualified-141
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: |
-          set -euo pipefail
-          sha256sum -c SHA256SUMS
-          npm publish ./starmade-3d-1.4.1.tgz --access public --ignore-scripts --provenance --registry=https://registry.npmjs.org/
-          expected="sha512-$(openssl dgst -sha512 -binary starmade-3d-1.4.1.tgz | openssl base64 -A)"
-          for i in {1..12}; do
-            actual=$(npm view starmade-3d@1.4.1 dist.integrity --prefer-online || true)
-            [[ "$actual" = "$expected" ]] && exit 0
-            sleep 5
-          done
-          exit 1
-  packages:
-    needs: github
-    permissions:
-      contents: read
-      packages: write
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22.16.0'
           registry-url: https://npm.pkg.github.com
           scope: '@blackcancer'
-      - name: Fetch and verify the published archive
+      - name: Compare GitHub Packages files to the release
         env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: v1.4.1
+          NODE_AUTH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          version="${RELEASE_TAG#v}"
-          file="starmade-3d-$version.tgz"
-          cd "$RUNNER_TEMP"
-          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease \
-            --jq 'if .isDraft or .isPrerelease then error("Expected a stable published release") else true end'
-          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$file" --pattern SHA256SUMS
-          sha256sum --check --ignore-missing SHA256SUMS
-          mkdir scoped
-          tar -xzf "$file" --strip-components=1 -C scoped
-          cd scoped
-          VERSION="$version" node --input-type=commonjs <<'JS'
-          const assert = require('node:assert/strict');
-          const fs = require('node:fs');
-          const manifest = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-          assert.equal(manifest.name, 'starmade-3d');
-          assert.equal(manifest.version, process.env.VERSION);
-          manifest.name = '@blackcancer/starmade-3d';
-          manifest.publishConfig = { registry: 'https://npm.pkg.github.com' };
-          fs.writeFileSync('package.json', JSON.stringify(manifest, null, 2) + '\n');
-          JS
-          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP" --json > "$RUNNER_TEMP/pack.json"
-          python3 - "$RUNNER_TEMP/$file" "$RUNNER_TEMP/blackcancer-starmade-3d-$version.tgz" <<'PY'
-          import sys, tarfile
-
+          npm pack @blackcancer/starmade-3d@1.4.1 --ignore-scripts --silent
+          python3 - starmade-3d-1.4.1.tgz blackcancer-starmade-3d-1.4.1.tgz <<'PY'
+          import sys, tarfile, json
           def files(path):
               with tarfile.open(path) as archive:
                   return {entry.name: archive.extractfile(entry).read() for entry in archive if entry.isfile()}
-
           original, scoped = map(files, sys.argv[1:])
-          assert original.keys() == scoped.keys()
-          assert {name for name in original if original[name] != scoped[name]} == {'package/package.json'}
+          a, b = [json.loads(f.pop('package/package.json')) for f in (original, scoped)]
+          assert original == scoped
+          assert a['name'] == 'starmade-3d' and a['version'] == '1.4.1'
+          a.update(name='@blackcancer/starmade-3d', publishConfig={'registry':'https://npm.pkg.github.com'})
+          assert a == b
           PY
-      - name: Test the scoped package
-        env:
-          RELEASE_TAG: v1.4.1
+      - name: Wait for npm processing and verify public package bytes
         run: |
           set -euo pipefail
-          mkdir "$RUNNER_TEMP/consumer"
-          cd "$RUNNER_TEMP/consumer"
-          printf '%s\n' '{"private":true,"type":"module"}' > package.json
-          npm install --registry=https://registry.npmjs.org --ignore-scripts --no-audit --no-fund \
-            "$RUNNER_TEMP/blackcancer-starmade-3d-${RELEASE_TAG#v}.tgz" three@0.164.1
-          node --input-type=module <<'JS'
-          import assert from 'node:assert/strict';
-          import { InspectionDocument, STARMADE_SHADER_SOURCES, createStarMadeSurfaceLightSampler } from '@blackcancer/starmade-3d';
-          import { getStarMadeLodCacheDirectory } from '@blackcancer/starmade-3d/node';
-          assert.equal(new InspectionDocument('ship', 0, []).revision, 0);
-          assert.equal(Object.keys(STARMADE_SHADER_SOURCES).length, 0);
-          assert.equal(typeof createStarMadeSurfaceLightSampler, 'function');
-          assert.equal(getStarMadeLodCacheDirectory('/data/ship.smd3'), '/data/ship');
-          JS
-      - name: Publish and verify the scoped version
-        env:
-          NODE_AUTH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: v1.4.1
-        run: |
-          set -euo pipefail
-          version="${RELEASE_TAG#v}"
-          file="$RUNNER_TEMP/blackcancer-starmade-3d-$version.tgz"
-          registry=https://npm.pkg.github.com
-          npm publish "$file" --registry="$registry" --access public --ignore-scripts
-          expected="$(node -p 'require(process.argv[1])[0].integrity' "$RUNNER_TEMP/pack.json")"
-          actual="$(npm view "@blackcancer/starmade-3d@$version" dist.integrity --registry="$registry" --prefer-online)"
-          test "$actual" = "$expected"
+          for i in {1..80}; do
+            if curl -fsS --max-time 10 https://registry.npmjs.org/starmade-3d/1.4.1 -o metadata.json &&
+               curl -fsS --max-time 15 https://registry.npmjs.org/starmade-3d/-/starmade-3d-1.4.1.tgz -o npm.tgz; then
+              cmp npm.tgz starmade-3d-1.4.1.tgz
+              test "$(jq -r .dist.integrity metadata.json)" = "sha512-$(openssl dgst -sha512 -binary npm.tgz | openssl base64 -A)"
+              exit 0
+            fi
+            sleep 15
+          done
+          exit 1
