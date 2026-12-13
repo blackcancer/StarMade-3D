@@ -61,8 +61,11 @@ jobs:
           cp -a "$resources/blueprints-stations" .
           find data/textures/block -type f \( -name '*.tga' -o -name '*.png' \) -exec sh -ec 'for f do zip -qj0 "$f.zip" "$f"; done' sh {} +
           if ! command -v magick; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends imagemagick
             command -v convert
-            ln -s "$(command -v convert)" "$RUNNER_TEMP/magick"
+            printf '#!/bin/sh\nexec /usr/bin/convert "$@"\n' > "$RUNNER_TEMP/magick"
+            chmod +x "$RUNNER_TEMP/magick"
             echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
           fi
       - name: Full release qualification and prepublish checks
