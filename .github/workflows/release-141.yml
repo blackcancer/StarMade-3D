@@ -34,6 +34,7 @@ jobs:
         with:
           repository: blackcancer/StarMade-Open
           ref: e5a3b49d86943c4d618cea6512e28fa0b95901df
+          fetch-depth: 0
           token: ${{ secrets.STARMADE_REFERENCE_TOKEN }}
           path: StarMade-Open
           persist-credentials: false
@@ -57,7 +58,10 @@ jobs:
           cd "$STARMADE_DIR"
           resources="$STARMADE_OPEN_DIR/src/main/resources"
           cp -a "$resources/data" .
-          cp -a "$resources/blueprints-default" blueprints
+          # The current default ships no longer have the docked entities used by the regression suite.
+          mkdir blueprints
+          legacy=50867e4d94ea72f3d18a77c4674feeb269eda339
+          git -C "$STARMADE_OPEN_DIR" archive "$legacy:data/blueprints-npc/pirate/ships" 'Isanth Type-PNR-25-B' 'Isanth Type-PNR-25-C' | tar -xf - -C blueprints
           cp -a "$resources/blueprints-stations" .
           find data/textures/block -type f \( -name '*.tga' -o -name '*.png' \) -exec sh -ec 'for f do zip -qj0 "$f.zip" "$f"; done' sh {} +
           if ! command -v magick; then
