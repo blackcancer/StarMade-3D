@@ -2,6 +2,10 @@
 
 ## 1.4.1 — 2026-12-13
 
+- Require Vite 7.3.8 or later in the 7.x development toolchain to address
+  [GHSA-p4f5-76q4-ffq7](https://github.com/vitejs/vite/security/advisories/GHSA-p4f5-76q4-ffq7).
+  Keep development servers private, including behind reverse proxies.
+
 - Keep inclined faces and recessed slab surfaces when an adjacent cell is solid.
   Invalidate previously baked meshes so the fix applies on reload.
 - Forward Decoder segment options through the Node geometry host. Use

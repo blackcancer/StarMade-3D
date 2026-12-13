@@ -90,7 +90,7 @@
     "@types/three": "^0.164.1",
     "starmade-decoder": "file:../StarMade-Decoder",
     "typescript": "^5.9.3",
-    "vite": "^7.3.6",
+    "vite": "^7.3.8",
     "vitest": "^4.1.11",
     "esbuild": "0.28.2",
     "three": "0.164.1"
