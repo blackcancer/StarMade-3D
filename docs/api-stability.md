@@ -5,14 +5,14 @@ exports from `src/index.ts` and their declaration types are the supported browse
 API. GitHub Packages uses the equivalent `@blackcancer/starmade-3d` name. The
 separate `/node` export exposes the filesystem LOD cache API
 and its types; it is supported in Node and does not enter the browser module graph.
-The optional `/node/geometry` entry requires StarMade-Decoder ^2.5.1 in the Node host.
+The optional `/node/geometry` entry requires StarMade-Decoder ^2.5.2 in the Node host.
 Deep imports are not exported and private helper implementation is not a contract.
 Breaking changes to supported signatures, coordinate conventions, ownership or raw
 state preservation require a major version. Additive APIs and fixes use minor/patch
 versions respectively. Rendering fixes can change pixels; their regression evidence
 and intentional deviations from the native pipeline must be documented.
 
-Node >=22.16 is the supported tooling/headless environment. Browser native rendering
+Node >=24 is the supported tooling/headless environment. Browser native rendering
 requires WebGL2. Three.js `^0.164.1` is a peer so the host and library share constructors
 and GPU resources. Other Three.js minors and WebGPU are outside its tested scope.
 

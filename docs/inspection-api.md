@@ -224,11 +224,11 @@ STARMADE_DIR=/srv/StarMade CHROMIUM_PATH=/path/to/chromium npm run test:render
 STARMADE_DIR=/srv/StarMade CHROMIUM_PATH=/path/to/chromium node scripts/inspection-check.mjs
 ```
 
-Node >= 22.16 est requis. Le dernier script démarre et arrête son propre Vite et
-Chromium, exécute de vrais clics, charge Isanth, exporte et capture les résultats.
-`STARMADE_INSPECTION_OUTPUT` choisit son dossier de preuves. La couverture impose
-100 % lignes, branches et fonctions par module de production, sans ajouter
-d’exclusion. Les shaders GLSL et les exemples ont une recette distincte.
+Node 24 or later is required. The last script starts and stops Vite and Chromium,
+clicks through the interface, loads Isanth and exports the results.
+Set `STARMADE_INSPECTION_OUTPUT` to choose the evidence directory. Each production
+module must reach 100% line, branch and function coverage without new exclusions.
+GLSL shaders and examples have separate acceptance tests.
 
 ## Cartographie et sous-dockings
 

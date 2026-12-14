@@ -43,3 +43,26 @@ test('maps every emitted module back to exactly one source, without hiding omiss
   assert.ok(assessCoverage({files:[file]}, ['src/one.ts', 'src/one.js'], root).some(x => x.includes('ambiguous')));
   assert.ok(assessCoverage({files:[file]}, ['src/two.ts'], root).some(x => x.includes('Unmapped')));
 });
+
+test('Node coverage emits console, JSON and LCOV without listener warnings', async t => {
+  const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { spawnSync } = await import('node:child_process');
+  const cwd = mkdtempSync(resolve(tmpdir(), 'coverage-reporters-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  mkdirSync(resolve(cwd, 'coverage'));
+  writeFileSync(resolve(cwd, 'probe.cjs'), "require('node:test')('reporter probe', () => {});");
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const result = spawnSync(process.execPath, [
+    '--trace-warnings', '--test', '--experimental-test-coverage',
+    '--test-reporter=' + resolve('scripts/coverage/json-reporter.mjs'), '--test-reporter-destination=stdout',
+    '--test-reporter=lcov', '--test-reporter-destination=coverage/lcov.info', 'probe.cjs'
+  ], { cwd, env, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /MaxListenersExceededWarning/);
+  assert.match(result.stdout, /reporter probe/);
+  const read = name => readFileSync(resolve(cwd, 'coverage', name), 'utf8');
+  assert.match(read('lcov.info'), /SF:.*probe\.cjs/);
+  assert.ok(JSON.parse(read('native-summary.json')).files.some(file => file.path.endsWith('probe.cjs')));
+});

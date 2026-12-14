@@ -43,7 +43,7 @@ companion directory discards that cache and permits regeneration.
 
 ## Generate from the repository
 
-With the pinned Decoder built, Node 22.16+, ImageMagick and unzip installed:
+With the pinned Decoder built, Node 24+, ImageMagick and unzip installed:
 
 ```sh
 STARMADE_DIR=/path/to/StarMade npm run lod:prepare -- "/path/to/blueprints/My Ship"

@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: blackcancer/StarMade-Decoder
-          ref: 514ad5aa4b1cb19d3547f3a004d8c9342d537c0d
+          ref: b1b85001f7cbb02aee7adac0d523cbe1e2363bae
           path: StarMade-Decoder
           persist-credentials: false
       # This reference repository is private. No native corpus is committed here
@@ -38,7 +38,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: '22.16.0'
+          node-version: '24'
       - name: Build pinned Decoder
         working-directory: StarMade-Decoder
         run: npm ci --ignore-scripts && npm run build

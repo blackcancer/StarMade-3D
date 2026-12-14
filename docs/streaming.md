@@ -176,7 +176,7 @@ reports paired timings for reused and forced passes on the same scene.
 
 ## Geometry host
 
-Install `starmade-decoder@^2.5.1` alongside the library in Node. The browser
+Install `starmade-decoder@^2.5.2` alongside the library in Node. The browser
 entry and the existing filesystem LOD entry remain independent of this peer.
 
 ```js
@@ -207,7 +207,7 @@ try {
 
 ### Legacy SMD3 v2 orientation
 
-For v2 records, use `createSmd3V2Styles` from Decoder 2.5.1 or later. Build the style table from
+For v2 records, use `createSmd3V2Styles` from Decoder 2.5.2 or later. Build the style table from
 the same installation as the viewer. Pass it to both `stream` and every
 `refresh` call, including calls that reuse a cache.
 

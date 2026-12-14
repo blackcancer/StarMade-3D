@@ -11,7 +11,7 @@ try {
   const packed = JSON.parse(run(npm, ['pack', '--ignore-scripts', '--json', '--pack-destination', work], root))[0];
   assert.equal(packed.name, 'starmade-3d'); assert.equal(packed.version, JSON.parse(readFileSync(join(root,'package.json'),'utf8')).version);
   for (const f of packed.files) assert(!/(^|\/)(node_modules|tests|samples|artifacts|\.git|audit-|validation)/.test(f.path), f.path);
-  for (const name of ['docs/v1.4.1-validation.md', 'docs/v1.4.0-validation.md', 'docs/viewer.md', 'docs/assets.md', 'docs/api-stability.md', 'docs/inspection-api.md', 'docs/display-module.md', 'docs/blueprint-lod.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md']) assert(packed.files.some(f => f.path === name), `Missing ${name}`);
+  for (const name of ['docs/v1.4.2-validation.md', 'docs/v1.4.1-validation.md', 'docs/v1.4.0-validation.md', 'docs/viewer.md', 'docs/assets.md', 'docs/api-stability.md', 'docs/inspection-api.md', 'docs/display-module.md', 'docs/blueprint-lod.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md']) assert(packed.files.some(f => f.path === name), `Missing ${name}`);
   writeFileSync(join(work, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
   run(npm, ['install', '--ignore-scripts', '--no-audit', '--no-fund', join(work, packed.filename), 'three@0.164.1', '@types/three@0.164.1']);
   const consumer = `import assert from 'node:assert/strict';
@@ -47,7 +47,23 @@ console.log('consumer imports, shared Three.js, external shaders, sync and dispo
   assert.equal(tree.dependencies.three.version,'0.164.1');
   const installed = readFileSync(join(work,'node_modules/starmade-3d/dist/shaders/sources.js'),'utf8');
   assert(!installed.includes('gl_FragColor')); assert(installed.length<6000);
-  const report = { ok:true, package:packed.filename, size:packed.size, unpackedSize:packed.unpackedSize, files:packed.files.length, integrity:packed.integrity, output, types:true, noBundledShaderCorpus:true };
+  // Keep the first installation independent of the optional Decoder peer.
+  const decoder = JSON.parse(readFileSync(join(root, 'references.lock.json'), 'utf8')).decoder.version;
+  const manifest = JSON.parse(readFileSync(join(work, 'node_modules/starmade-3d/package.json'), 'utf8'));
+  assert.equal(manifest.peerDependencies['starmade-decoder'], '^' + decoder);
+  assert.equal(manifest.peerDependenciesMeta['starmade-decoder'].optional, true);
+  run(npm, ['install', '--ignore-scripts', '--no-audit', '--no-fund', 'starmade-decoder@' + decoder]);
+  run(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { BlueprintGeometryHost, GeometryView } from 'starmade-3d/node/geometry';
+    const host = new BlueprintGeometryHost('./cache', 1);
+    try {
+      const view = new GeometryView();
+      view.focus({ x: 0, y: 0, z: 0 });
+      assert.equal(typeof view.selection.priority, 'function');
+    } finally { await host.close(); }
+  `]);
+  const report = { ok:true, decoder, package:packed.filename, size:packed.size, unpackedSize:packed.unpackedSize, files:packed.files.length, integrity:packed.integrity, output, types:true, noBundledShaderCorpus:true };
   const outputDirectory=process.env.STARMADE_PACKAGE_OUTPUT ?? 'validation/v1';
   mkdirSync(outputDirectory, { recursive:true }); writeFileSync(join(outputDirectory,'package.json'),JSON.stringify(report,null,2)+'\n'); console.log(JSON.stringify(report,null,2));
 } finally { rmSync(work,{recursive:true,force:true}); }

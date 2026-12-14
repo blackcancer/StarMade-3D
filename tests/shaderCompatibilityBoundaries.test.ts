@@ -8,6 +8,14 @@ import { createStarMadeOutlineMaterial } from "../src/shaders/outlineMaterial";
 import { updateStarMadeEffectTime } from "../src/shaders/effectsMaterials";
 
 describe("legacy shader adaptation boundaries", () => {
+  it("declares the overlay sampler exactly once when adapting legacy fragments", () => {
+    const body = "void main() { gl_FragColor = texture2D(overlayTex, vec2(0.5)); }";
+    const expected = "uniform sampler2D overlayTex;\n" + body;
+    const adapted = adaptStarMadeShaderToThree(body, {stage: "fragment"});
+    expect(adapted.source).toBe(expected);
+    expect(adaptStarMadeShaderToThree(expected, {stage: "fragment"}).source).toBe(expected);
+  });
+
   it("reports unmappable unindexed uniforms and additional UV channels", () => {
     const source = "gl_LightSource; gl_TexCoord; gl_FrontLightProduct; gl_MultiTexCoord2; gl_MultiTexCoord0; gl_MultiTexCoord1;";
     const adapted = adaptStarMadeShaderToThree(source, {stage:"fragment"});

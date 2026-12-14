@@ -6,9 +6,8 @@ import { assessCoverage, assertNoCoverageExclusions, runtimeInventory } from './
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const check = !process.argv.includes('--report-only');
-const version = process.versions.node.split('.').map(Number);
-if (version[0] < 22 || (version[0] === 22 && version[1] < 16)) {
-  throw new Error('Coverage requires Node >=22.16.0 (public native V8 coverage reporters)');
+if (Number(process.versions.node.split('.')[0]) < 24) {
+  throw new Error('Coverage requires Node >=24.0.0');
 }
 function run(args) {
   const env = { ...process.env };
@@ -25,8 +24,7 @@ mkdirSync(join(root, 'coverage'), { recursive: true });
 const testStatus = run([
   '--test', '--experimental-test-coverage',
   `--test-coverage-include=${join(root, 'dist').replaceAll('\\', '/')}/**/*.js`,
-  '--test-reporter=spec', '--test-reporter-destination=stdout',
-  '--test-reporter=./scripts/coverage/json-reporter.mjs', '--test-reporter-destination=coverage/native-summary.json',
+  '--test-reporter=./scripts/coverage/json-reporter.mjs', '--test-reporter-destination=stdout',
   '--test-reporter=lcov', '--test-reporter-destination=coverage/lcov.info',
   'scripts/coverage/suite.cjs'
 ]);

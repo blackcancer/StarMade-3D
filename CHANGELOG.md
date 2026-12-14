@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.2 — 2026-12-15
+
+- Require Node.js 24 or later and use Node 24 in CI and for development.
+- Update the optional StarMade-Decoder peer and pinned integration checkout to 2.5.2.
+- Share the Node 24 coverage event stream between console and JSON output to avoid `MaxListenersExceededWarning`. Keep LCOV and the per-file 100% gate.
+- Test the published Decoder peer with the Node geometry host and check that legacy shaders declare the overlay sampler exactly once.
+
 ## 1.4.1 — 2026-12-13
 
 - Require Vite 7.3.8 or later in the 7.x development toolchain to address

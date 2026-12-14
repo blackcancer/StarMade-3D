@@ -1,6 +1,6 @@
 # StarMade-3D
 
-**1.4.1** — TypeScript/ESM library for rendering and inspecting decoded StarMade
+**1.4.2** — TypeScript/ESM library for rendering and inspecting decoded StarMade
 creations with Three.js. Independent project by InitSysRev.
 
 It provides native block/LOD rendering adapters, immutable inspection snapshots,
@@ -8,7 +8,7 @@ block picking, cuts and isolation, functional connections, recursive docking tre
 static saved rail poses, logical differences and qualified visual exports.
 The consuming program owns its UI, colors, renderer, persistence and history.
 
-## Viewer in 1.4.1
+## Viewer in 1.4.2
 
 The [viewer guide](docs/viewer.md) covers native scenes, shared assets, camera
 bookmarks, surface lighting diagnostics and rendering on demand. On Isanth,
@@ -21,12 +21,12 @@ and IndexedDB by default.
 
 ## Install
 
-The commands below target the published 1.4.1 release.
+The commands below target the published 1.4.2 release.
 
 ### npmjs
 
 ```sh
-npm install starmade-3d@1.4.1 three@0.164.1
+npm install starmade-3d@1.4.2 three@0.164.1
 # TypeScript consumers also need the Three.js declarations:
 npm install --save-dev @types/three@0.164.1
 ```
@@ -39,16 +39,16 @@ with `read:packages` as the password. This sets the registry for the
 
 ```sh
 npm login --scope=@blackcancer --registry=https://npm.pkg.github.com --auth-type=legacy
-npm install @blackcancer/starmade-3d@1.4.1 three@0.164.1
+npm install @blackcancer/starmade-3d@1.4.2 three@0.164.1
 ```
 
 Use the name you installed in imports. For GitHub Packages, use
 `@blackcancer/starmade-3d` and `@blackcancer/starmade-3d/node`. TypeScript users
 of either distribution can install `@types/three@0.164.1` as a dev dependency.
-The [GitHub release](https://github.com/blackcancer/StarMade-3D/releases/tag/v1.4.1)
+The [GitHub release](https://github.com/blackcancer/StarMade-3D/releases/tag/v1.4.2)
 also provides the unscoped npm archive and its checksum.
 
-The supported peer is Three.js `^0.164.1`. Node >=22.16 is required for tooling;
+The supported peer is Three.js `^0.164.1`. This checkout requires Node >=24 for tooling;
 browser native rendering requires WebGL2.
 
 ## Inspect without a renderer or game installation
@@ -92,6 +92,7 @@ slabs, pipes and other LOD models. Isanth loads lossless 4K atlases and computes
 detailed lighting while retaining the [streamed preview](docs/streaming.md) and
 [blueprint LOD cache](docs/blueprint-lod.md).
 
+- [1.4.2 Node 24 and Decoder validation](docs/v1.4.2-validation.md)
 - [1.4.1 geometry validation](docs/v1.4.1-validation.md)
 - [1.4.0 performance and validation](docs/v1.4.0-validation.md)
 - [1.3.0 development validation](docs/v1.3.0-validation.md)
@@ -114,7 +115,7 @@ The 100% CPU coverage gate is not a claim of pixel parity with the game client.
 ## Develop and validate
 
 Build the sibling StarMade-Decoder revision pinned in `references.lock.json` first.
-Work from this repository with Node 22.16 or later:
+Work from this repository with Node 24 or later. Run `nvm use` to select the version in `.nvmrc`.
 
 ```sh
 npm ci --ignore-scripts
@@ -144,11 +145,11 @@ MIT for the library; game resources retain their own terms. See LICENSE and noti
 
 ## Progressive loading
 
-Decoder 2.5.1 streams can be consumed segment by segment with
+Decoder 2.5.2 streams can be consumed segment by segment with
 `streamStarMadeInspection`. Isanth uses a binary stream and displays a progressive
 preview before final lighting and LOD preparation. See [streaming API and limits](docs/streaming.md).
 For reusable decode workers, disk and RAM caching, camera selection and incremental
-revisions, install `starmade-decoder@^2.5.1` on the host and use
+revisions, install `starmade-decoder@^2.5.2` on the host and use
 [`starmade-3d/node/geometry`](docs/streaming.md#geometry-host).
 
 Persistent [blueprint LOD previews](docs/blueprint-lod.md) can be prepared beside
