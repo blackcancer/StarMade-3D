@@ -472,3 +472,70 @@ describe("Live descendant shadow transforms", () => {
     pipeline.renderTarget.dispose();
   });
 });
+
+it('instances identical LOD depth geometry with live nested transforms and visibility', () => {
+  const pipeline = createStarMadeDirectionalShadowPipeline({sceneBounds: bounds(), instanceLodShadows:true});
+  const geometry = new BoxGeometry(), material = createStarMadeLodShaderMaterial();
+  const root = new Group(), nested = new Group();
+  const first = new Mesh(geometry,material), second = new Mesh(geometry,material);
+  first.position.set(1,2,3);
+  nested.add(second);
+  root.add(first,nested,new Mesh(new BoxGeometry(),material),new Mesh(geometry,new MeshBasicMaterial()));
+  bindStarMadeDirectionalShadowRoot(pipeline,root);
+  const mock = rendererDouble();
+  pipeline.render(mock.renderer,1);
+  const batch = mock.state.renders[0].children[1] as import('three').InstancedMesh;
+  expect(batch.isInstancedMesh).toBe(true);
+  expect(batch.count).toBe(2);
+  expect(Array.from(batch.instanceMatrix.array.slice(0,16))).toEqual(Array.from(new Float32Array(
+    pipeline.camera.matrixWorldInverse.clone().multiply(first.matrixWorld).elements)));
+  expect(first.layers.mask).toBe(1);
+  nested.visible=false;
+  pipeline.render(mock.renderer,2);
+  expect(batch.count).toBe(1);
+  nested.visible=true;
+  nested.position.x=2;
+  pipeline.render(mock.renderer,3);
+  expect(batch.count).toBe(2);
+  expect(Array.from(batch.instanceMatrix.array.slice(16))).toEqual(Array.from(new Float32Array(
+    pipeline.camera.matrixWorldInverse.clone().multiply(second.matrixWorld).elements)));
+  let disposed=0;
+  batch.addEventListener('dispose',()=>disposed++);
+  bindStarMadeDirectionalShadowRoot(pipeline,new Group());
+  expect(disposed).toBe(1);
+  pipeline.renderTarget.dispose();
+});
+
+it('batches only full-range opaque Ogre groups and keeps partial or masked draws separate', () => {
+  const pipeline = createStarMadeDirectionalShadowPipeline({sceneBounds: bounds(), instanceLodShadows:true});
+  const material = createStarMadeLodShaderMaterial();
+  const masked = createStarMadeLodShaderMaterial({alphaTest:0.5});
+  const root = new Group();
+  for (const indexed of [true,false]) {
+    const geometry = indexed ? new BoxGeometry() : new BoxGeometry().toNonIndexed();
+    geometry.clearGroups();
+    geometry.addGroup(0,36,1);
+    root.add(new Mesh(geometry,[masked,material]),new Mesh(geometry,[masked,material]));
+    const other = geometry.clone();
+    other.groups[0].materialIndex = undefined;
+    root.add(new Mesh(other,[masked]));
+    const partial = geometry.clone();
+    partial.groups[0].count = 18;
+    root.add(new Mesh(partial,[masked,material]));
+    const offset = geometry.clone();
+    offset.groups[0].start = 1;
+    root.add(new Mesh(offset,[masked,material]));
+  }
+  root.add(new Mesh(new BoxGeometry(),[material]));
+  const layered = new Mesh(new BoxGeometry(),material);
+  layered.layers.set(1);
+  root.add(layered);
+  bindStarMadeDirectionalShadowRoot(pipeline,root);
+  const mock = rendererDouble();
+  pipeline.render(mock.renderer);
+  const scene = mock.state.renders[0];
+  expect(scene.children).toHaveLength(3);
+  expect(scene.children.slice(1).map(obj => (obj as import('three').InstancedMesh).count)).toEqual([2,2]);
+  expect(scene.children[0].children.map(obj=>obj.layers.mask)).toEqual([0,0,1,1,1,0,0,1,1,1,1,2]);
+  pipeline.renderTarget.dispose();
+});

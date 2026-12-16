@@ -32,7 +32,8 @@ export function compareInspectionDocuments(before: InspectionDocument, after: In
 export function inspectDocument(document: InspectionDocument, definitions: ReadonlyMap<number, BlockDefinition> = new Map()) {
   const inventory = new Map<number, { type: number; name: string | null; count: number; rawActiveCount: number }>();
   const diagnostics: InspectionDiagnostic[] = [];
-  for (const block of document.query()) {
+  const blocks = document.query();
+  for (const block of blocks) {
     let entry = inventory.get(block.state.type);
     if (!entry) {
       const definition = definitions.get(block.state.type);
@@ -42,7 +43,7 @@ export function inspectDocument(document: InspectionDocument, definitions: Reado
     }
     entry.count++; if (block.state.active) entry.rawActiveCount++;
   }
-  return { inventory: [...inventory.values()].sort((a, b) => a.type - b.type), occupiedCells: document.query().length, bounds: inspectionBounds(document), diagnostics };
+  return { inventory: [...inventory.values()].sort((a, b) => a.type - b.type), occupiedCells: blocks.length, bounds: inspectionBounds(document), diagnostics };
 }
 export interface InspectionRelation { readonly kind: string; readonly from: BlockReference; readonly to: BlockReference }
 /** Only supplied relations are returned. Functional meaning belongs to a versioned game-specific provider. */

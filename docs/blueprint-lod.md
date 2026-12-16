@@ -62,7 +62,7 @@ the host; an isolated region has an identity transform. Compressed `.sment`
 archives must first be extracted by the host. This command is repository tooling,
 not an executable installed by the npm package.
 
-Cold generation reads the blueprint metadata with Decoder 2.3's `inspectBlueprint`,
+Cold generation reads the blueprint metadata with Decoder 2.5.4's `inspectBlueprint`,
 streams the listed SMD3 regions and averages local texture atlases. Warm reading
 verifies source/resource hashes and reads cached meshes. The generation command
 also returns immediately when all sidecars validate, before SMD3 decoding, BlockConfig
@@ -70,7 +70,7 @@ parsing or image processing. For a stale snapshot it decodes the blueprint and
 reuses unchanged mesh payloads by dependency key.
 
 The example invalidates caches when SMD3 content, blueprint metadata, block
-configuration, the orientation table, color atlases or generator settings change.
+configuration (including historical definitions), side normals, color atlases or generator settings change.
 An edited segment also invalidates its face neighbours. Other SMD3 files of the
 same entity conservatively invalidate the region's configuration, so cross-file
 changes may rebuild more meshes than strictly necessary. A host can implement

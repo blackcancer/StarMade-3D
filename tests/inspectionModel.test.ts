@@ -14,6 +14,7 @@ describe('inspection document', () => {
     expect(d.query()).toHaveLength(1);
     expect(d.query(b => b.state.active)).toEqual([]);
     expect(d.resolve({ ...ref, entityId: 'other' })).toBeUndefined();
+    expect(() => d.resolve({ ...ref, entityId: '' })).toThrow(/identity/);
     expect(d.entity('none')).toBeUndefined();
     const next = d.apply(0, [{ kind: 'block', ref, state: { ...raw, active: true } }]);
     expect(next.revision).toBe(1);
@@ -28,6 +29,32 @@ describe('inspection document', () => {
     expect(d.apply(0, [{ kind: 'remove', entityId: 'ship' }]).entities).toEqual([]);
     expect(d.apply(0, [{ kind: 'entity', entity: { id: 'new', blocks: [] } }]).entities).toHaveLength(2);
     expect(d.apply(0, [{ kind: 'entity', entity: { id: 'ship', blocks: [] } }]).query()).toEqual([]);
+  });
+  it('batches edits in last-write order and shares only immutable snapshots', () => {
+    const other = { entityId: 'ship', position: [1, 0, 0] as const };
+    const first = new InspectionDocument('b', 0, [entity, { ...entity, id: 'child' }]);
+    const state = { ...raw, hp: 42 };
+    const next = first.apply(0, [
+      { kind: 'block', ref, state: null },
+      { kind: 'block', ref: other, state: raw },
+      { kind: 'block', ref, state },
+      { kind: 'block', ref: other, state: { ...raw, hp: 7 } }
+    ]);
+    state.hp = 0;
+    expect(next.query().map(b => b.state.hp)).toEqual([42, 7, 231]);
+    expect(next.entity('child')).toBe(first.entity('child'));
+    expect(first.resolve(ref)?.state.hp).toBe(231);
+    const final = next.apply(1, [
+      { kind: 'block', ref, state: null },
+      { kind: 'entity', entity },
+      { kind: 'block', ref: other, state: raw },
+      { kind: 'remove', entityId: 'ship' },
+      { kind: 'entity', entity }
+    ]);
+    expect(final.query().map(b => b.ref.entityId)).toEqual(['child', 'ship']);
+    expect(final.resolve(other)).toBeUndefined();
+    expect(next.apply(1, [{ kind: 'block', ref, state: null }]).entity('ship')!.blocks[0])
+      .toBe(next.entity('ship')!.blocks[1]);
   });
   it('keeps equal local coordinates distinct between entities, validates graph and storage', () => {
     const d = new InspectionDocument('b', 0, [entity, { ...entity, id: 'child', parentId: 'ship' }]);

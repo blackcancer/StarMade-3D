@@ -224,12 +224,22 @@ export function createStarMadeSurfaceLightSampler(volume: StarMadeBlockLightVolu
     }
   }
 
+  // Index eight-cell regions that overlap a patch's 7³ candidate cube.
+  // Empty regions need neither a 343-cell search nor a cached empty array.
+  const patchRegions = new Set<number | string>();
+  for (const list of patches.values()) {
+    const [x,y,z] = list[0].cell;
+    for (const dz of [-3,3]) for (const dy of [-3,3]) for (const dx of [-3,3]) {
+      patchRegions.add(surfaceLightVoxelKey(Math.floor((x+dx)/8), Math.floor((y+dy)/8), Math.floor((z+dz)/8)));
+    }
+  }
   const nearbyPatches = new Map<number | string, BouncePatch[]>();
   const sample = (position: StarMadeVec3, normal: StarMadeVec3, target: StarMadeGridPoint3): StarMadeRgb => {
     const color = directLight(position, normal, target);
     if (report) report.direct = [...color];
     if (patches.size === 0) return color;
     const center = [Math.round(origin.x), Math.round(origin.y), Math.round(origin.z)] as const;
+    if (!patchRegions.has(surfaceLightVoxelKey(Math.floor(center[0]/8), Math.floor(center[1]/8), Math.floor(center[2]/8)))) return color;
     const key = voxelKey(center);
     let nearby = nearbyPatches.get(key);
     if (!nearby) {
@@ -237,7 +247,7 @@ export function createStarMadeSurfaceLightSampler(volume: StarMadeBlockLightVolu
       const [x, y, z] = center;
       // Include the near half of the patch cell and receiving cell.
       for (let dz = -3; dz <= 3; dz++) for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
-        const cellPatches = patches.get(voxelKey([x + dx, y + dy, z + dz]));
+        const cellPatches = patches.get(surfaceLightVoxelKey(x + dx, y + dy, z + dz));
         if (cellPatches) nearby.push(...cellPatches);
       }
       nearbyPatches.set(key, nearby);
@@ -276,7 +286,7 @@ export function createStarMadeSurfaceLightSampler(volume: StarMadeBlockLightVolu
       report = undefined;
     }
   }
-  return Object.assign(sample, { inspect });
+  return Object.assign(sample, { inspect, direct: directLight });
 }
 
 type SurfaceLightTriangle = { readonly points: readonly [Vector3, Vector3, Vector3]; readonly bounds: Box3 };
@@ -699,8 +709,8 @@ const RIGHT = 4;
 const LEFT = 5;
 const blockShapeFacesCache = new WeakMap<object, Map<number, readonly StarMadeBlockLightShapeFace[]>>();
 const blockOcclusionTriangles = new WeakMap<readonly StarMadeBlockLightShapeFace[], readonly StarMadeLightOcclusionTriangle[]>();
-const volumeSolidMapCache = new WeakMap<StarMadeBlockLightVolume, Map<string, StarMadeBlockLightSolid>>();
-const volumeCellMapCache = new WeakMap<StarMadeBlockLightVolume, Map<string, StarMadeBlockLightVolumeCell>>();
+const volumeSolidMapCache = new WeakMap<StarMadeBlockLightVolume, Map<number | string, StarMadeBlockLightSolid>>();
+const volumeCellMapCache = new WeakMap<StarMadeBlockLightVolume, Map<number | string, StarMadeBlockLightVolumeCell>>();
 
 
 interface StarMadeBlockLightVoxelLookup {
@@ -918,7 +928,7 @@ export function computeStarMadeBlockLightVolume(options: StarMadeBlockLightVolum
   const lookup = createStarMadeBlockLightVoxelLookup(activeSources, activeSolids);
   const cells: StarMadeBlockLightVolumeCell[] = [];
   const dense = denseVoxelGrid(options.size, lookup);
-  const candidates = new Map<string, StarMadeGridPoint3>();
+  const candidates = new Map<number | string, StarMadeGridPoint3>();
 
   // Only six-connected neighbors can receive a sample. Enumerating from the
   // occupied cells avoids scanning large air gaps between distant attachments.
@@ -927,7 +937,7 @@ export function computeStarMadeBlockLightVolume(options: StarMadeBlockLightVolum
     for (const [dx, dy, dz] of starMadeElementDirections) {
       const position = [occupied[0] + dx, occupied[1] + dy, occupied[2] + dz] as const;
       if (isInsideVolume(options.size, position)) {
-        candidates.set(positionKey3(position), position);
+        candidates.set(voxelKey(position), position);
       }
     }
   }
@@ -974,11 +984,11 @@ export function getStarMadeBlockLightVolumeCell(
   let cellMap = volumeCellMapCache.get(volume);
 
   if (!cellMap) {
-    cellMap = new Map(volume.cells.map((cell) => [positionKey3(cell.position), cell]));
+    cellMap = new Map(volume.cells.map((cell) => [voxelKey(cell.position), cell]));
     volumeCellMapCache.set(volume, cellMap);
   }
 
-  return cellMap.get(positionKey3(position));
+  return cellMap.get(voxelKey(position));
 }
 
 /**
@@ -1227,9 +1237,9 @@ export function getStarMadeBlockLightShapeFaceVertexLight(
     // Native SideProcessor iterates the original triangle's three corners.
     // The renderer repeats a corner to store every face as a four-vertex quad;
     // that storage duplicate must not give this neighbor twice the light weight.
-    const visitedVertices = new Set<string>();
+    const visitedVertices = new Set<number | string>();
     for (const otherVertex of otherFace.vertices) {
-      const vertexKey = positionKey3(otherVertex);
+      const vertexKey = voxelKey(otherVertex);
       if (visitedVertices.has(vertexKey)) continue;
       visitedVertices.add(vertexKey);
       const relativeOtherVertex = [
@@ -1864,8 +1874,17 @@ function sideFromOffset(x: number, y: number, z: number): number {
   return LEFT;
 }
 
+// Volumes are immutable. Index source-only cells lazily, after the common solid hit.
+const volumeSourceKeys = new WeakMap<StarMadeBlockLightVolume, Set<number | string>>();
+
 function hasVolumeOccupant(volume: StarMadeBlockLightVolume, position: StarMadeGridPoint3): boolean {
-  return Boolean(sourceAt(volume.sources, position) || solidAtInVolume(volume, position));
+  if (solidAtInVolume(volume, position)) return true;
+  let keys = volumeSourceKeys.get(volume);
+  if (!keys) {
+    keys = new Set(volume.sources.map(source => voxelKey(sourcePosition(source))));
+    volumeSourceKeys.set(volume, keys);
+  }
+  return keys.has(voxelKey(position));
 }
 
 function activeSolidAtInVolume(
@@ -1881,13 +1900,6 @@ function activeSolidAtInVolume(
   return solid;
 }
 
-function sourceAt(
-  sources: readonly StarMadeBlockLightSource[],
-  position: StarMadeGridPoint3
-): StarMadeBlockLightSource | undefined {
-  return sources.find((source) => samePosition3(sourcePosition(source), position));
-}
-
 function solidAtInVolume(
   volume: StarMadeBlockLightVolume,
   position: StarMadeGridPoint3
@@ -1895,11 +1907,11 @@ function solidAtInVolume(
   let solidMap = volumeSolidMapCache.get(volume);
 
   if (!solidMap) {
-    solidMap = new Map(volume.solids.map((solid) => [positionKey3(solid.position), solid]));
+    solidMap = new Map(volume.solids.map((solid) => [voxelKey(solid.position), solid]));
     volumeSolidMapCache.set(volume, solidMap);
   }
 
-  return solidMap.get(positionKey3(position));
+  return solidMap.get(voxelKey(position));
 }
 
 function isRayBlockingVoxel(voxel: { readonly passable?: boolean; readonly rayPassable?: boolean } | undefined): boolean {
@@ -1993,10 +2005,6 @@ function samePosition3(a: StarMadeGridPoint3, b: StarMadeGridPoint3): boolean {
   return a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
 }
 
-function positionKey3(position: StarMadeGridPoint3): string {
-  return `${position[0]},${position[1]},${position[2]}`;
-}
-
 function normalizeLightDirection(direction: readonly number[]): StarMadeVec3 {
   const length = Math.hypot(direction[0], direction[1], direction[2]);
 
@@ -2049,11 +2057,16 @@ function defaultShapeFace(side: number): StarMadeBlockLightShapeFace {
   return defaultShapeFaces[side] ?? defaultShapeFaces[FRONT];
 }
 
+// Only the signs matter, so all block shapes share 27 neighbourhoods.
+const vertexOffsets = new Map<number, StarMadeGridPoint3[]>();
 function overlappingOffsetsForVertex(vertex: StarMadeGridPoint3): readonly StarMadeGridPoint3[] {
   const x = Math.sign(vertex[0]);
   const y = Math.sign(vertex[1]);
   const z = Math.sign(vertex[2]);
 
+  const index = x + 3 * y + 9 * z;
+  const cached = vertexOffsets.get(index);
+  if (cached) return cached;
   const offsets: StarMadeGridPoint3[] = [
     [x, 0, 0],
     [0, 0, z],
@@ -2065,13 +2078,15 @@ function overlappingOffsetsForVertex(vertex: StarMadeGridPoint3): readonly StarM
   ];
   // Half-height slab corners can have zero components. The seven cube-corner
   // candidates then alias the same neighbor; each neighbor contributes once.
-  const seen = new Set<string>();
-  return offsets.filter(offset => {
-    const key = positionKey3(offset);
+  const seen = new Set<number | string>();
+  const unique = offsets.filter(offset => {
+    const key = voxelKey(offset);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
+  vertexOffsets.set(index, unique);
+  return unique;
 }
 
 function relevantCoordForSide(side: number, offset: StarMadeGridPoint3): number {

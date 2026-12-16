@@ -159,3 +159,25 @@ replacing the scene. The demo uses these operations:
   This is a diagram of the saved hierarchy. Local lighting stays tied to the
   assembled blueprint.
 - `apply()` and `explode(0)` restore the original presentation.
+
+## Geometry and shadow reuse
+
+`createViewerInspection` retains one opaque/blended mesh pair per segment
+and pass. Moving a section plane rebuilds affected geometry, including caps
+across segment boundaries. Returning to the normal view keeps the buffers
+available. Treat blueprint data, block definitions, atlas layout and LOD keys
+as immutable during reuse. Call `resetGeometry()` before applying a new cut
+after changing those inputs in place. It restores the original meshes and
+releases cached geometry. Recreate the controller when replacing scene roots
+or their original children. Call `dispose()` when finished.
+
+Set `cullSegments: true` on `StarMadeViewer` for native grid meshes. The
+viewer temporarily hides segments outside the camera frustum during the color
+pass. Offscreen objects can still cast shadows. Leave this option off for
+custom shaders that displace vertices outside the padded segment bounds.
+
+`createNativeViewerScene` enables `instanceLodShadows` for repeated opaque
+LOD geometry. Standalone shadow pipelines can opt in with the same option.
+Masked surfaces and multi-group materials keep their individual depth draws.
+The color pass retains individual lighting and picking. In the Isanth example,
+use `?instanceShadows=0` to disable batching for comparison.

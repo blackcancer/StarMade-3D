@@ -1,5 +1,7 @@
 import { unpackInspectionEvents, validatePackedSegment, type PackedInspectionEvent, type StarMadeInspectionStreamEvent } from './streaming.js';
-
+import { writeFrameWords, takeFrameWords } from './wireWords.js';
+const decoder = new TextDecoder('utf-8', { fatal: true });
+const encoder = new TextEncoder();
 const MAX_HEADER = 1024 * 1024;
 const WORD_BYTES = 32768 * 4;
 /** Framing v1: uint32 LE JSON length, uint32 LE word length, UTF-8 metadata, then uint32 LE words. */
@@ -8,7 +10,7 @@ export function encodeStarMadeInspectionFrame(event: StarMadeInspectionStreamEve
   const metadata = kind === 'segment'
     ? { kind, entityId: event.entityId, headerVersion: event.headerVersion, x: event.segment.x, y: event.segment.y, z: event.segment.z, version: event.segment.version, lastChanged: event.segment.lastChanged?.toString() }
     : event;
-  const header = new TextEncoder().encode(JSON.stringify(metadata));
+  const header = encoder.encode(JSON.stringify(metadata));
   if (header.length > MAX_HEADER) throw new Error('Stream metadata exceeds 1 MiB');
   const bytes = new Uint8Array(8 + header.length + (kind === 'segment' ? WORD_BYTES : 0));
   const view = new DataView(bytes.buffer);
@@ -18,7 +20,7 @@ export function encodeStarMadeInspectionFrame(event: StarMadeInspectionStreamEve
     if ('words' in event.segment) {
       validatePackedSegment(event.segment);
       const { words } = event.segment;
-      for (let i = 0; i < words.length; i++) view.setUint32(8 + header.length + i * 4, words[i], true);
+      writeFrameWords(bytes, 8 + header.length, words);
     } else event.segment.blocks.forEach((b, i) => {
       view.setUint32(8 + header.length + i * 4, b.type | (b.hp << 13) | (Number(b.active) << 20) | (b.orientation << 21) | ((b.extra ?? 0) << 26), true);
     });
@@ -60,13 +62,12 @@ export async function* readStarMadePackedInspectionStream(source: AsyncIterable<
       if (!length || length > MAX_HEADER || (wordsLength !== 0 && wordsLength !== WORD_BYTES)) throw new Error('Invalid stream frame size');
       const header = await read(length);
       if (!header) throw new Error('Missing stream metadata');
-      const event = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(header));
+      const event = JSON.parse(decoder.decode(header));
       if (event.kind === 'segment') {
         if (wordsLength !== WORD_BYTES) throw new Error('Missing stream words');
         const bytes = await read(wordsLength);
         if (!bytes) throw new Error('Missing stream payload');
-        const words = new Uint32Array(32768), data = new DataView(bytes.buffer);
-        for (let i = 0; i < words.length; i++) words[i] = data.getUint32(i * 4, true);
+        const words = takeFrameWords(bytes);
         const { x, y, z, version, lastChanged } = event;
         const segment = { x, y, z, version, lastChanged, words };
         validatePackedSegment(segment);

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseSmd3, writeSmd3, BlockState } from "starmade-decoder";
 import { createStarMadeSmd3FileFromBlocks, createStarMadeSmd3RegionsFromBlocks, createStarMadeSmd3Block, segmentBlockIndex } from "../../src";
 
-describe("Decoder 2.0 pinned integration — real SDK, not a double", () => {
+describe("Pinned Decoder SDK integration", () => {
   it("round-trips separate regions including raw-air-only content", () => {
     const regions = createStarMadeSmd3RegionsFromBlocks([
       {x: -257, y: 0, z: 0, type: 1, extra: 63},

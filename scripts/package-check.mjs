@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,7 +12,7 @@ try {
   const packed = JSON.parse(run(npm, ['pack', '--ignore-scripts', '--json', '--pack-destination', work], root))[0];
   assert.equal(packed.name, 'starmade-3d'); assert.equal(packed.version, JSON.parse(readFileSync(join(root,'package.json'),'utf8')).version);
   for (const f of packed.files) assert(!/(^|\/)(node_modules|tests|samples|artifacts|\.git|audit-|validation)/.test(f.path), f.path);
-  for (const name of ['docs/v1.4.2-validation.md', 'docs/v1.4.1-validation.md', 'docs/v1.4.0-validation.md', 'docs/viewer.md', 'docs/assets.md', 'docs/api-stability.md', 'docs/inspection-api.md', 'docs/display-module.md', 'docs/blueprint-lod.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md']) assert(packed.files.some(f => f.path === name), `Missing ${name}`);
+  for (const name of ['docs/inspection-performance.md', 'docs/v1.5.0-validation.md', 'docs/v1.4.2-validation.md', 'docs/v1.4.1-validation.md', 'docs/v1.4.0-validation.md', 'docs/viewer.md', 'docs/assets.md', 'docs/api-stability.md', 'docs/inspection-api.md', 'docs/display-module.md', 'docs/blueprint-lod.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md']) assert(packed.files.some(f => f.path === name), `Missing ${name}`);
   writeFileSync(join(work, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
   run(npm, ['install', '--ignore-scripts', '--no-audit', '--no-fund', join(work, packed.filename), 'three@0.164.1', '@types/three@0.164.1']);
   const consumer = `import assert from 'node:assert/strict';
@@ -52,10 +53,18 @@ console.log('consumer imports, shared Three.js, external shaders, sync and dispo
   const manifest = JSON.parse(readFileSync(join(work, 'node_modules/starmade-3d/package.json'), 'utf8'));
   assert.equal(manifest.peerDependencies['starmade-decoder'], '^' + decoder);
   assert.equal(manifest.peerDependenciesMeta['starmade-decoder'].optional, true);
-  run(npm, ['install', '--ignore-scripts', '--no-audit', '--no-fund', 'starmade-decoder@' + decoder]);
+  // Decoder 2.5.4 is distributed as a GitHub release asset.
+  const archive = 'starmade-decoder-' + decoder + '.tgz';
+  run('curl', ['-fsSL', '--retry', '3', '--output', archive,
+    'https://github.com/blackcancer/StarMade-Decoder/releases/download/v' + decoder + '/' + archive]);
+  assert.equal(createHash('sha256').update(readFileSync(join(work, archive))).digest('hex'),
+    '167c229212a91b234aae4f34c500cda8da7f06296938fe33742fde411281d080');
+  run(npm, ['install', '--ignore-scripts', '--no-audit', '--no-fund', './' + archive]);
+  assert.equal(JSON.parse(readFileSync(join(work,'node_modules/starmade-decoder/package.json'),'utf8')).version, decoder);
   run(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
-    import { BlueprintGeometryHost, GeometryView } from 'starmade-3d/node/geometry';
+    import { BlueprintGeometryHost, GeometryView, loadStarMadeGeometryResources } from 'starmade-3d/node/geometry';
+    assert.equal(typeof loadStarMadeGeometryResources, 'function');
     const host = new BlueprintGeometryHost('./cache', 1);
     try {
       const view = new GeometryView();

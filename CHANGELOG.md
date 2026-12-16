@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.0 — 2026-12-16
+
+- Overlap streaming, lighting and display preparation with 4K atlas decoding. Share concurrent catalogue reads, index light sources and compute fallback vertex lighting on demand. See the [five-run cold load comparison](docs/inspection-performance.md#repeated-cold-browser-loads).
+- Reuse section meshes across layer changes and invalidate affected segment boundaries. Add `resetGeometry()` to inspection controllers.
+- Share lighting lookups during baking, reduce packed stream allocations and prioritize nearby segments in the preview.
+- Batch repeated opaque LODs in native directional shadows and support opt-in segment culling in the color pass. See [measurements](docs/inspection-performance.md#section-and-stream-benchmarks).
+- Group block edits by entity, reuse immutable inspection data and share the segment lookup across mesh batches.
+- Update the optional Node geometry peer and integration checkout to StarMade-Decoder 2.5.4. Use the [official release archive](README.md#optional-node-geometry-host) for the geometry host.
+- Add `loadStarMadeGeometryResources` and share historical block definitions, v2 orientation context and side normals across preview and LOD loading. Invalidate affected caches.
+- Test [SMD3 compatibility](docs/streaming.md#smd3-compatibility) across segment versions 2–7, including legacy v7 zlib, compact records and strict v2 diagnostics.
+
 ## 1.4.2 — 2026-12-15
 
 - Require Node.js 24 or later and use Node 24 in CI and for development.

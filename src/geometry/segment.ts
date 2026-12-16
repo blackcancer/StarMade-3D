@@ -181,7 +181,7 @@ function appendStarMadeEncodedSegmentGeometryToTargets(
   }
 
   const resolveBlockDefinition = createBlockDefinitionResolver(options.blockDefinitions);
-  const resolveSegment = createSegmentResolver(segment, options.neighborSegments);
+  const resolveSegment = createSegmentResolver(options.neighborSegments);
   const maxBlocks = Math.min(segment.blocks.length, STARMADE_SEGMENT_BLOCK_COUNT);
   const chunkPosition = encodeSegmentPosition(segment);
   let culledBlockCount = 0;
@@ -524,6 +524,13 @@ function adjacentBlock(
   let blockX = x + offset[0];
   let blockY = y + offset[1];
   let blockZ = z + offset[2];
+  // Most neighbours are in the same segment. Only cross a segment boundary
+  // through the resolver, which may require a string key or a host callback.
+  if (blockX >= 0 && blockX < STARMADE_SEGMENT_DIM &&
+      blockY >= 0 && blockY < STARMADE_SEGMENT_DIM &&
+      blockZ >= 0 && blockZ < STARMADE_SEGMENT_DIM) {
+    return segment.blocks[segmentBlockIndex(blockX, blockY, blockZ)];
+  }
   let segmentX = segment.x;
   let segmentY = segment.y;
   let segmentZ = segment.z;
@@ -600,34 +607,22 @@ function resolveBlockDefinition(
 }
 
 function createSegmentResolver(
-  segment: SegmentDataLike,
   source: SegmentNeighborSource | undefined
 ): (x: number, y: number, z: number) => SegmentDataLike | undefined {
-  const centerKey = segmentKey(segment.x, segment.y, segment.z);
-
-  if (!source) {
-    return (x: number, y: number, z: number) => (segmentKey(x, y, z) === centerKey ? segment : undefined);
-  }
-
-  if (typeof source === "function") {
-    return (x: number, y: number, z: number) =>
-      segmentKey(x, y, z) === centerKey ? segment : source(x, y, z);
-  }
+  if (!source) return () => undefined;
+  if (typeof source === "function") return source;
 
   if (Array.isArray(source)) {
     const segmentMap = new Map<string, SegmentDataLike>();
     for (const candidate of source as readonly SegmentDataLike[]) {
       segmentMap.set(segmentKey(candidate.x, candidate.y, candidate.z), candidate);
     }
-    segmentMap.set(centerKey, segment);
 
     return (x: number, y: number, z: number) => segmentMap.get(segmentKey(x, y, z));
   }
 
   return (x: number, y: number, z: number) =>
-    segmentKey(x, y, z) === centerKey
-      ? segment
-      : (source as ReadonlyMap<string, SegmentDataLike>).get(segmentKey(x, y, z));
+    (source as ReadonlyMap<string, SegmentDataLike>).get(segmentKey(x, y, z));
 }
 
 function encodeSegmentPosition(segment: SegmentDataLike): readonly [number, number, number] {

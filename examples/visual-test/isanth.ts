@@ -1,7 +1,7 @@
 import { loadBlueprintLodPreview } from './blueprintLodPreview.js';
 import { loadStreamingBlueprint } from './streamingBlueprint.js';
 import { attachDisplays, loadDisplayAssets } from './displayAssets.js';
-import { createViewerInspection, viewerCellBounds, prepareNativeBake, createViewerMaterials, buildNativeBlueprint, StarMadeViewer, InspectionResourceManager, type InspectionBlueprintNode, type ViewerLoad, type StarMadeCubeTexturePack, blocksFromSegments, type StarMadeDisplayText } from '../../src/index.js';
+import { createStarMadeCubeAtlasLayout, createViewerInspection, viewerCellBounds, prepareNativeBake, createViewerMaterials, buildNativeBlueprint, StarMadeViewer, InspectionResourceManager, type InspectionBlueprintNode, type ViewerLoad, type StarMadeCubeTexturePack, blocksFromSegments, type StarMadeDisplayText } from '../../src/index.js';
 import { loadStarMadeShaderSources } from '../../src/shaders/sources.js';
 import {
   Box3,
@@ -292,6 +292,7 @@ scene.background = new Color(0x0f1117);
 
 const camera = new PerspectiveCamera(50, 1, 0.1, 5000);
 const controls = new OrbitControls(camera, renderer.domElement);
+const previewEye = new Vector3(40, 20, 40);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
 controls.minDistance = 4;
@@ -324,12 +325,13 @@ class IsanthAtlasLoader extends TextureLoader {
     return texture;
   }
 }
+const atlasTileSize = 256;
 const atlasManager = new InspectionResourceManager<StarMadeCubeTexturePack>(
   () => loadStarMadeCubeTexturePack({
     baseUrl: "/starmade-assets/textures/block",
     customBaseUrl: "/starmade-assets/custom-block-textures",
     pack: "Default",
-    tileSize: 256,
+    tileSize: atlasTileSize,
     parallel: coldStartOptions.get("atlasOrder") !== "serial",
     textureLoader: coldStartOptions.get("atlasDecode") !== "image" && typeof createImageBitmap === "function"
       ? new IsanthAtlasLoader() : undefined,
@@ -342,10 +344,10 @@ const atlasManager = new InspectionResourceManager<StarMadeCubeTexturePack>(
     textures.forEach(texture => texture.dispose());
   }
 );
-const displayManager = new InspectionResourceManager(loadDisplayAssets, assets => assets.dispose());
+const displayManager = new InspectionResourceManager(() => loadDisplayAssets(false), assets => assets.dispose());
 const phases = new Set<string>();
 const viewer = new StarMadeViewer({
-  scene, camera, renderer, target: controls.target,
+  scene, camera, renderer, target: controls.target, cullSegments: true,
   onProgress: phase => phases.add(phase)
 });
 window.addEventListener('pagehide', event => {
@@ -468,18 +470,27 @@ async function buildIsanth(load: ViewerLoad) {
     return undefined;
   });
 
-  const [fastPreview, , texturePack, decoderBlocks, mainConfigXml, blueprintResponse] = await Promise.all([
-    preview,
+  // CPU meshing requires only the atlas layout. Decode the 4K images concurrently
+  // with streaming, prototype downloads and the lighting worker.
+  const layout = createStarMadeCubeAtlasLayout(atlasTileSize);
+  const assets = Promise.all([
     loadStarMadeShaderSources('/starmade-assets/shaders.json', load.signal),
-    load.acquire(atlasManager, 'Default-4K'),
+    load.acquire(atlasManager, 'Default-4K')
+  ]).then(([,texturePack]) => {
+    load.signal.throwIfAborted();
+    return { texturePack, cubeMaterials: createViewerMaterials(load, texturePack, sceneSun) };
+  });
+  // Observe early failures even if configuration fails before the first segment.
+  void assets.catch(() => {});
+  const [fastPreview, decoderBlocks, mainConfigXml, blueprintResponse] = await Promise.all([
+    preview,
     // The host may parse a cold catalogue synchronously. Let the cached ship
     // render before sending that request, while the other assets download.
     preview.then(() => fetchJson<BlockConfigPayload>("/starmade-assets/config/block-config.json")),
     fetchText(STARMADE_MAIN_CONFIG_URL),
-    fetch('/starmade-assets/blueprints/' + (outpost ? 'outpost' : 'isanth') + '.stream', { signal: load.signal })
+    fetch('/starmade-assets/blueprints/' + (outpost ? 'outpost' : 'isanth') + '.stream?camera=' + previewEye.toArray().join(','), { signal: load.signal })
   ]);
-  const cubeMaterials = createViewerMaterials(load, texturePack, sceneSun);
-  const [material, transparentMaterial] = cubeMaterials;
+
   const blockDefinitions = createBlockDefinitionMap(decoderBlocks);
   const lodModelRegistry = createStarMadeLodModelRegistry(parseStarMadeLodModelDefinitions(mainConfigXml));
   const loadingRoot = new Group();
@@ -570,15 +581,15 @@ async function buildIsanth(load: ViewerLoad) {
     const bakeStart = performance.now();
     const nativeOptions = {
       entities: sceneEntities, blockDefinitions, lodBlocks: segmentLodBlocks,
-      prototypes: lodPrototypeResult.prototypes, layout: texturePack.layout,
-      materials: cubeMaterials, sun: sceneSun
+      prototypes: lodPrototypeResult.prototypes, layout, sun: sceneSun
     };
     const pending = prepareNativeBake(nativeOptions,load.signal,{
       cache: coldStartOptions.get('cache') !== '0',
       worker: coldStartOptions.get('worker') === '0' ? undefined :
         () => new Worker(new URL('./bake.worker.ts', import.meta.url), {type:'module'})
     });
-    return {sceneEntities, allSegments, lodPrototypeResult, nativeOptions, bakeStart, ...await pending};
+    const [result, displayAssets] = await Promise.all([pending, load.acquire(displayManager, 'display')]);
+    return {sceneEntities, allSegments, lodPrototypeResult, nativeOptions, bakeStart, displayAssets, ...result};
   }
   async function drawPreview(node: InspectionBlueprintNode, incoming: SegmentDataLike) {
     previewDirty.add(`${node.id}:${incoming.x}:${incoming.y}:${incoming.z}`);
@@ -587,10 +598,15 @@ async function buildIsanth(load: ViewerLoad) {
     if (firstVisibleMs !== undefined && performance.now() - lastPreviewDraw < 64) return;
     // Rebuild only the new segment and touching neighbours: remove temporary boundary faces.
     const dirty = node.segments.filter(s => previewDirty.has(`${node.id}:${s.x}:${s.y}:${s.z}`));
-    for (const segment of node.segments.filter(s => dirty.some(d => Math.abs(s.x - d.x) + Math.abs(s.y - d.y) + Math.abs(s.z - d.z) <= 32))) {
+    const neighbors = node.segments.slice();
+    const candidates = neighbors.filter(s => dirty.some(d => Math.abs(s.x - d.x) + Math.abs(s.y - d.y) + Math.abs(s.z - d.z) <= 32));
+    const {texturePack, cubeMaterials} = await assets;
+    const [material, transparentMaterial] = cubeMaterials;
+    load.signal.throwIfAborted();
+    for (const segment of candidates) {
       const key = `${node.id}:${segment.x},${segment.y},${segment.z}`;
       loadingMeshes.get(key)?.forEach(mesh => { loadingRoot.remove(mesh); mesh.geometry.dispose(); });
-      const batches = createStarMadeEncodedSegmentGeometryBatches({ segment, neighborSegments: node.segments, blockDefinitions, starMadeAtlasLayout: texturePack.layout });
+      const batches = createStarMadeEncodedSegmentGeometryBatches({ segment, neighborSegments: neighbors, blockDefinitions, starMadeAtlasLayout: texturePack.layout });
       const meshes = [new Mesh(batches.opaque, material), new Mesh(batches.blended, transparentMaterial)];
       meshes.forEach(mesh => { mesh.position.set(...node.offset); loadingRoot.add(mesh); });
       loadingMeshes.set(key, meshes);
@@ -599,7 +615,7 @@ async function buildIsanth(load: ViewerLoad) {
     loadingRoot.position.set(0, 0, 0);
     const bounds = new Box3().setFromObject(loadingRoot), center = bounds.getCenter(new Vector3());
     loadingRoot.position.sub(center);
-    camera.position.set(40, 20, 40); controls.target.set(0, 0, 0); controls.update();
+    camera.position.copy(previewEye); controls.target.set(0, 0, 0); controls.update();
     renderer.setSize(window.innerWidth, window.innerHeight, false);
     camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix(); camera.updateMatrixWorld(true);
     for (const m of cubeMaterials) {
@@ -653,7 +669,8 @@ async function buildIsanth(load: ViewerLoad) {
     if (previewFailure) throw previewFailure;
     return {smd3, receiveMs, ...result};
   });
-  const {smd3, receiveMs, sceneEntities, allSegments, lodPrototypeResult, nativeOptions, bakeStart, bake, cacheStatus} = await detailed.catch(async error => {
+  const {smd3, receiveMs, sceneEntities, allSegments, lodPrototypeResult, nativeOptions,
+    bakeStart, bake, cacheStatus, displayAssets} = await detailed.catch(async error => {
     await drawing;
     loadingStatus.textContent = 'Chargement interrompu ou incomplet';
     throw error;
@@ -665,11 +682,13 @@ async function buildIsanth(load: ViewerLoad) {
   (window as unknown as { __STARMADE_STREAMING__: unknown }).__STARMADE_STREAMING__ = {
     ...smd3.streaming, firstVisibleMs, receiveMs, totalMs: previewEnd - loadStart
   };
+  const {texturePack, cubeMaterials} = await assets;
+  const [material, transparentMaterial] = cubeMaterials;
   const { root: segmentRoot, lighting: isanthBlockLight, inspectHit,
     renderedVertices, renderedIndices, opaqueSegmentMeshCount, transparentSegmentMeshCount,
     totalCulledBlocks, totalLodHiddenBlocks, shadowHasAnimatedAlpha, opaqueSegmentDrawBucketCounts,
     transparentSegmentDrawBucketCounts, segmentMeshCount, lodStats, lodShaderMaterials,
-    entityRoots, renderedLodBlockKeys, fineLightTextures, surfaceLight } = buildNativeBlueprint(load,nativeOptions,bake);
+    entityRoots, renderedLodBlockKeys, fineLightTextures, surfaceLight } = buildNativeBlueprint(load,{...nativeOptions, materials: cubeMaterials},bake);
   const bakeMs = performance.now() - bakeStart;
   scene.add(segmentRoot);
   const worldBounds = new Box3().setFromObject(segmentRoot);
@@ -678,6 +697,7 @@ async function buildIsanth(load: ViewerLoad) {
   segmentRoot.position.sub(center);
   const centeredBounds = new Box3().setFromObject(segmentRoot);
   const shadowPipeline = createStarMadeDirectionalShadowPipeline({
+    instanceLodShadows: coldStartOptions.get('instanceShadows') !== '0',
     viewCamera: camera,
     lightDirection: sceneSun.direction.clone(),
     mapSize: ISANTH_SHADOW_MAP_SIZE,
@@ -718,8 +738,7 @@ async function buildIsanth(load: ViewerLoad) {
     );
   }
   shadowPipeline.applyToLodObject3D(segmentRoot);
-  const pendingDisplays = load.acquire(displayManager, 'display');
-  // Compile while Display assets are in flight. Keep the first draw in the same
+  // Keep the first draw in the same
   // frame as the receiver so the driver can schedule both passes together.
   const pendingShadow = shaderPreparation.enabled && coldStartOptions.get("shadowPrepare") !== "0"
     ? (async () => {
@@ -737,7 +756,7 @@ async function buildIsanth(load: ViewerLoad) {
       await new Promise<void>(resolve => setTimeout(resolve, 0));
     }
   })() : Promise.resolve();
-  const [displayAssets] = await Promise.all([pendingDisplays, pendingShadow, pendingFinalTextures]);
+  await Promise.all([pendingShadow, pendingFinalTextures]);
   load.signal.throwIfAborted();
   const displayPanels = sceneEntities.flatMap(entity => attachDisplays(entityRoots.get(entity.name)!, blocksFromSegments(entity.segments), entity.displayTexts ?? [], displayAssets));
   load.defer(() => {

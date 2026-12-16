@@ -1,6 +1,7 @@
 import {mkdir,writeFile,readFile} from 'node:fs/promises';
 import {strict as assert} from 'node:assert';
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE ?? 'playwright-core');
+const cold = process.env.COLD_ONLY === '1';
 const mode=process.argv[2] ?? 'interactions';
 assert(['before','after','interactions'].includes(mode));
 const dir=process.env.VIEWER_OUTPUT ?? 'validation/v1.4.0';
@@ -18,16 +19,16 @@ try {
   const errors = [];
   page.on('pageerror',err=>errors.push(err.message));
   page.on('worker',worker=>console.log('worker',worker.url()));
-  const url=(process.env.VIEWER_URL ?? 'http://127.0.0.1:8014/isanth.html')+'?animate=0&blueprint='+name;
+  const url=(process.env.VIEWER_URL ?? 'http://127.0.0.1:8014/isanth.html')+'?animate=0&blueprint='+name+(process.env.INSTANCE_SHADOWS==='0'?'&instanceShadows=0':'');
   for(let i=0;i<Number(process.env.RUNS??({before:3,after:6,interactions:1})[mode]);i++){
-   if((mode==='after'||process.env.PAIRED==='1') && i%2===0) await cdp.send('Storage.clearDataForOrigin',{origin:new URL(url).origin,storageTypes:'indexeddb'});
+   if(cold || ((mode==='after'||process.env.PAIRED==='1') && i%2===0)) await cdp.send('Storage.clearDataForOrigin',{origin:new URL(url).origin,storageTypes:'indexeddb'});
    await page.goto(url,{waitUntil:'commit'});
    await page.waitForFunction(()=>window.starMadeShip && window.__STARMADE_3D_READY__,null,{timeout:240000});
    const data=await page.evaluate(()=>{
     const {bakeMs,renderer,cacheStatus}=starMadeShip, ready=__STARMADE_3D_READY__;
     renderer.getContext().finish();
     const entry=performance.getEntriesByType('resource').find(e=>e.name.includes('.stream'));
-    return {stream:window.__STARMADE_STREAMING__,networkMs:entry.duration,wireBytes:entry.encodedBodySize,bakeMs,readyMs:performance.getEntriesByName('native-ready')[0].startTime,cacheStatus,blocks:ready.totalBlocks,lods:ready.lodBlocks,vertices:ready.renderedVertices};
+    return {marks:performance.getEntriesByType('mark').map(m=>[m.name,m.startTime]),stream:window.__STARMADE_STREAMING__,networkMs:entry.duration,wireBytes:entry.encodedBodySize,bakeMs,readyMs:performance.getEntriesByName('native-ready')[0].startTime,cacheStatus,blocks:ready.totalBlocks,lods:ready.lodBlocks,vertices:ready.renderedVertices};
    });
    assert.equal(data.blocks,name==='isanth'?3200:29992);
    for(const view of ['overview','close']){
@@ -43,8 +44,25 @@ try {
     await writeFile(dir+'/'+mode+'-'+i+'-'+key+'.png',pixels);
     data[view]=mode==='interactions'||mode==='before'&&i===0||pixels.equals(await readFile(dir+'/before-0-'+key+'.png'));
    }
+   if(process.env.MEASURE_SHADOWS==='1') {
+     data.shadow = await page.evaluate(() => {
+       const {renderer,shadowPipeline} = starMadeShip;
+       const original = renderer.render;
+       let instances = 0, batches = 0;
+       renderer.render = function(scene,camera) {
+         scene.traverseVisible(obj => {
+           if(obj.isInstancedMesh) { instances += obj.count; batches++; }
+         });
+         return original.call(this,scene,camera);
+       };
+       try {
+         shadowPipeline.render(renderer);
+         return { calls:renderer.info.render.calls, instances, batches, casters:shadowPipeline.casterMeshCount };
+       } finally { renderer.render = original; }
+     });
+   }
    assert.deepEqual(errors,[]);
-   if(mode==='after'||process.env.PAIRED==='1') assert.equal(data.cacheStatus,i%2 ? 'hit':'miss');
+   if(cold||mode==='after'||process.env.PAIRED==='1') assert.equal(data.cacheStatus,!cold && i%2 ? 'hit':'miss');
    if (mode==='interactions') {
      const canvas=page.locator('canvas').first();
      const snap=async label=>{

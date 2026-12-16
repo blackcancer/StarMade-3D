@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { emptySegment, emptySmd3File, setBlock, writeSmd3 } from 'starmade-decoder';
-import { BlueprintGeometryHost, GeometryView, applyInspectionUpdate } from '../src/node/geometry.js';
+import { loadStarMadeGeometryResources, BlueprintGeometryHost, GeometryView, applyInspectionUpdate } from '../src/node/geometry.js';
 
 it('ranks regions and slots in blueprint coordinates and retains unknown addresses', () => {
   const view = new GeometryView();
@@ -71,3 +71,26 @@ it('decodes concurrently, refocuses, reopens disk grids, applies changes and rej
     await expect(host.refresh(source,null,null,{signal:AbortSignal.abort()})).rejects.toThrow(/complete/);
   } finally { await host.close(); await rm(dir,{recursive:true,force:true}); }
 }, 15000);
+
+it('loads installed, retired and custom styles with optional edge normals', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'geometry-config-'));
+  const config = join(root, 'data/config');
+  const xml = (type: string, style: number) =>
+    `<Config><Block name="test" type="${type}"><BlockStyle>${style}</BlockStyle></Block></Config>`;
+  try {
+    await mkdir(join(config, 'BACKUP'), { recursive: true });
+    await mkdir(join(root, 'customBlockConfig'));
+    await writeFile(join(config, 'BlockTypes.properties'), 'HULL=1\nDAMAGE_PULSE_MODULE=417');
+    await writeFile(join(config, 'BlockConfig.xml'), xml('HULL', 0));
+    await writeFile(join(config, 'BACKUP/BlockConfig.xml'), xml('DAMAGE_PULSE_MODULE_0', 2));
+    await writeFile(join(root, 'customBlockConfig/BlockConfigImport.xml'), xml('10', 6));
+    const { catalogue, segmentOptions } = loadStarMadeGeometryResources(root);
+    expect(catalogue.resolveReference(417).status).toBe('retired');
+    expect([1, 417, 10].map(id => segmentOptions.orientationContext.styleAt(id))).toEqual([0, 2, 6]);
+    expect(segmentOptions.sideNormals).toBeUndefined();
+    const vectors = Buffer.alloc(36);
+    for (const offset of [0, 16, 32]) vectors.writeFloatBE(1, offset);
+    await writeFile(join(root, 'data/IcoVectors.bin'), vectors);
+    expect(loadStarMadeGeometryResources(root).segmentOptions.sideNormals).toBeDefined();
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

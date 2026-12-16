@@ -330,3 +330,55 @@ it('persists exact buffers, invalidates changed content and handles cancellation
     expect(task.terminate).toHaveBeenCalledTimes(2);
   } finally {vi.unstubAllGlobals()}
 });
+
+it('reuses section buffers across empty layers and invalidates adjacent caps and changed cells', () => {
+  const root = new Group();
+  const segments = [0,32,96].map(x => {
+    const blocks: SegmentBlockDataLike[] = [];
+    blocks[0] = {type:0, orientation:0, hp:0, active:false};
+    blocks[segmentBlockIndex(x === 0 ? 31 : 0,16,16)] = {type:1,hp:100,orientation:0,active:true};
+    return {x,y:0,z:0,blocks};
+  });
+  const entity = {name:'ship',offset:[0,0,0] as const,segments};
+  const hull = blockDefinitionFromConfig({id:1,name:'Hull',textureIds:[33]});
+  const options = {entities:[entity],blockDefinitions:new Map([[1,hull]]),layout:createStarMadeCubeAtlasLayout(256)};
+  const view = createViewerInspection(options,new Map([['ship',root]]),new Set(),[{name:'ship',id:'ship'}],vi.fn());
+  view.apply({axis:0,limit:15});
+  const first = root.children.slice() as Mesh[];
+  expect(first[0].geometry.index!.count).toBe(36);
+  const disposed = vi.fn();
+  first[0].geometry.addEventListener('dispose',disposed);
+  view.apply({axis:0,limit:16});
+  expect(disposed).toHaveBeenCalledOnce();
+  expect((root.children[0] as Mesh).geometry.index!.count).toBe(30);
+  expect(root.children[4]).toBe(first[4]);
+  const next = root.children.slice();
+  view.apply({axis:0,limit:17});
+  expect(root.children.every((m,i)=>m===next[i])).toBe(true);
+  view.dispose();
+  expect(root.children).toHaveLength(0);
+});
+
+it('culls off-screen native segments only during the color pass and restores visibility on failure', () => {
+  const {scene,camera,clock,tick,render,target} = fixture();
+  const viewer = new StarMadeViewer({scene,camera,target,clock,cullSegments:true,
+    renderer:{render} as unknown as import('three').WebGLRenderer});
+  const inside = new Mesh(new BoxGeometry()), outside = new Mesh(new BoxGeometry());
+  for (const mesh of [inside,outside]) {
+    mesh.position.z = -5;
+    mesh.geometry.computeBoundingBox();
+    mesh.userData.starMadeGridOrigin = [0,0,0];
+    scene.add(mesh);
+  }
+  scene.add(new Mesh(),new Group());
+  outside.position.x = 100;
+  render.mockImplementation(() => {
+    expect(inside.visible).toBe(true);
+    expect(outside.visible).toBe(false);
+    throw Error('draw failed');
+  });
+  viewer.invalidate();
+  expect(()=>tick()).toThrow('draw failed');
+  expect(outside.visible).toBe(true);
+  viewer.dispose();
+});

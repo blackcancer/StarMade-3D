@@ -1,6 +1,6 @@
 import { readBlueprintLod } from './scripts/lod/prepare.mjs';
 import { gzipSync } from 'node:zlib';
-import { BlueprintGeometryHost } from './src/node/geometry.js';
+import { BlueprintGeometryHost, GeometryView, loadStarMadeGeometryResources } from './src/node/geometry.js';
 import { streamStarMadePackedInspection, encodeStarMadeInspectionFrame } from './src/index.js';
 import { acceptsBlueprintGzip, sendBlueprintStream } from './scripts/blueprint-stream.mjs';
 import { readShaderCorpus } from './scripts/shader-corpus.mjs';
@@ -172,9 +172,19 @@ export default defineConfig({
             const address = server.httpServer?.address();
             const port = typeof address === 'object' && address ? address.port : server.config.server.port;
             geometry ??= new BlueprintGeometryHost(resolve(process.env.STARMADE_SEGMENT_CACHE ?? 'validation/segments-' + port));
-            const source = streamStarMadePackedInspection(geometry.stream(folder, {
-              signal: abort.signal, parallel: requestPath === '/outpost.stream'
-            }), abort.signal);
+            const host = geometry;
+            const view = new GeometryView();
+            const eye = new URL(req.url, 'http://localhost').searchParams.get('camera')?.split(',').map(Number);
+            if (eye?.length === 3 && eye.every(Number.isFinite)) {
+              view.focus({x:eye[0], y:eye[1], z:eye[2]});
+            }
+            async function* grids() {
+              const { segmentOptions } = await geometryResources();
+              yield* host.stream(folder, { view, segmentOptions,
+                signal: abort.signal, parallel: requestPath === '/outpost.stream'
+              });
+            }
+            const source = streamStarMadePackedInspection(grids(), abort.signal);
             void sendBlueprintStream(res, source, encodeStarMadeInspectionFrame, abort.signal,
               acceptsBlueprintGzip(req.headers['accept-encoding'])
             ).catch(error => { if (res.headersSent) res.destroy(error); else next(error); });
@@ -231,12 +241,13 @@ let cachedBlockConfig: { revision: string; body: string; gzip: Buffer } | undefi
 async function blockConfigRevision(): Promise<string> {
   const customDir = resolve(starmadeRoot, 'customBlockConfig');
   const paths = [resolve(configRoot, 'BlockConfig.xml'), resolve(configRoot, 'BlockTypes.properties'),
-    customDir, resolve(customDir, 'BlockConfigImport.xml')];
+    customDir, resolve(customDir, 'BlockConfigImport.xml'),
+    resolve(configRoot, 'BACKUP/BlockConfig.xml'), resolve(starmadeRoot, 'data/IcoVectors.bin')];
   const revisions = await Promise.all(paths.map(async (path, index) => {
     try {
       // Vanilla inputs may be links. Custom inputs must follow Decoder's
       // stricter policy even when a previous response can be reused.
-      const file = await (index < 2 ? stat : lstat)(path, { bigint: true });
+      const file = await (index === 2 || index === 3 ? lstat : stat)(path, { bigint: true });
       if (index === 2 && (!file.isDirectory() || await realpath(path) !== path)) {
         throw new Error('Custom block directory is not a regular installation directory');
       }
@@ -250,18 +261,38 @@ async function blockConfigRevision(): Promise<string> {
   return JSON.stringify(revisions);
 }
 
+let cachedResources: { revision: string } & ReturnType<typeof loadStarMadeGeometryResources> | undefined;
+
+// Stream and catalogue requests can arrive in the same event loop turn.
+// Share only the matching revision, and clear failed reads for the next request.
+let pendingResources: { revision: string; task: ReturnType<typeof readResources> } | undefined;
+
+async function geometryResources() {
+  const revision = await blockConfigRevision();
+  if (cachedResources?.revision === revision) return cachedResources;
+  if (pendingResources?.revision === revision) return pendingResources.task;
+  const task = readResources(revision);
+  pendingResources = { revision, task };
+  try { return await task; }
+  finally { if (pendingResources?.task === task) pendingResources = undefined; }
+}
+
+async function readResources(revision: string) {
+  const resources = loadStarMadeGeometryResources(starmadeRoot);
+  if (await blockConfigRevision() !== revision) throw new Error('Block configuration changed during read');
+  return cachedResources = { revision, ...resources };
+}
+
 async function sendStarMadeBlockConfigJson(
   res: ServerResponse,
   gzip: boolean,
   next: (error?: unknown) => void
 ): Promise<void> {
   try {
-    const revision = await blockConfigRevision();
+    const { revision, catalogue } = await geometryResources();
     let payload = cachedBlockConfig;
     if (payload?.revision !== revision) {
-      const { BlockConfig, SMToolConfig } = await import("starmade-decoder");
-      const config = SMToolConfig.fromData({ starmadeDir: starmadeRoot, worldDir: "world0" });
-      const elementInfo = BlockConfig.load(config).elementInfo;
+      const elementInfo = Array.from(catalogue, block => catalogue.getElementInfoById(block.id)!);
       const body = JSON.stringify({
         source: "StarMade-Decoder BlockElementInfo",
         elementInfo: elementInfo.map(serializeBlockElementInfoForClient),
@@ -392,7 +423,8 @@ async function sendIsanthSmd3Json(
     const { parseBlueprintFolder, registerAllFactories } = await import("starmade-decoder");
     // Blueprint metadata contains SERIALIZABLE tags, including docked-entity transforms.
     registerAllFactories();
-    const blueprint = parseBlueprintFolder(isanthBlueprintRoot);
+    const { segmentOptions } = await geometryResources();
+    const blueprint = parseBlueprintFolder(isanthBlueprintRoot, { segmentOptions });
     const entities = inspectionBlueprintEntities(blueprint.root, "isanth/0");
     const root = entities[0];
 

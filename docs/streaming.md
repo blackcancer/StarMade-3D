@@ -1,17 +1,19 @@
 # Progressive blueprint loading
 
-StarMade-Decoder 2.3.0 supplies `streamBlueprintFolder`, `streamSment` and
+StarMade-Decoder 2.5.4 supplies `streamBlueprintFolder`, `streamSment` and
 `streamSmd3`. StarMade-3D consumes the folder/archive event contract structurally:
 Decoder remains a host-side dependency and is not bundled into browser code.
 
 ```ts
 import { registerAllFactories, streamBlueprintFolder } from 'starmade-decoder';
 import { streamStarMadeInspection } from 'starmade-3d';
+import { loadStarMadeGeometryResources } from 'starmade-3d/node/geometry';
 
 registerAllFactories();
+const { segmentOptions } = loadStarMadeGeometryResources('/game');
 const controller = new AbortController();
 for await (const event of streamStarMadeInspection(
-  streamBlueprintFolder('/path/to/ship', { signal: controller.signal }),
+  streamBlueprintFolder('/path/to/ship', { segmentOptions, signal: controller.signal }),
   controller.signal,
 )) {
   if (event.kind === 'entity') registerEntity(event.node);
@@ -176,28 +178,29 @@ reports paired timings for reused and forced passes on the same scene.
 
 ## Geometry host
 
-Install `starmade-decoder@^2.5.2` alongside the library in Node. The browser
+Install [Decoder 2.5.4](../README.md#optional-node-geometry-host) alongside the library in Node. The browser
 entry and the existing filesystem LOD entry remain independent of this peer.
 
 ```js
-import { BlueprintGeometryHost, GeometryView, applyInspectionUpdate } from 'starmade-3d/node/geometry';
+import { BlueprintGeometryHost, GeometryView, applyInspectionUpdate, loadStarMadeGeometryResources } from 'starmade-3d/node/geometry';
 import { streamStarMadePackedInspection, encodeStarMadeInspectionFrame } from 'starmade-3d';
 
+const { segmentOptions } = loadStarMadeGeometryResources('/game');
 const host = new BlueprintGeometryHost('/private/viewer-cache');
 const view = new GeometryView();
 view.focus({x: 40, y: 20, z: 40});
 const source = '/game/blueprints/Isanth Type-PNR-25-B';
 const controller = new AbortController();
 try {
-  const events = host.stream(source, {view, parallel: true, signal: controller.signal});
+  const events = host.stream(source, {segmentOptions, view, parallel: true, signal: controller.signal});
   for await (const event of streamStarMadePackedInspection(events)) {
     await sendFrame(encodeStarMadeInspectionFrame(event)); // host-provided, await drain
   }
 
   // Optional live inspection session. Keep the receiver's acknowledged ID.
-  const first = await host.refresh(source, null, null);
+  const first = await host.refresh(source, null, null, { segmentOptions });
   const scene = applyInspectionUpdate(null, first.update);
-  const next = await host.refresh(source, first.revision, scene.revision.id);
+  const next = await host.refresh(source, first.revision, scene.revision.id, { segmentOptions });
   const updated = applyInspectionUpdate(scene, next.update);
   if (!updated) throw new Error('Request a full revision with a null receiver ID');
 } finally {
@@ -205,26 +208,51 @@ try {
 }
 ```
 
-### Legacy SMD3 v2 orientation
+### SMD3 compatibility
 
-For v2 records, use `createSmd3V2Styles` from Decoder 2.5.2 or later. Build the style table from
-the same installation as the viewer. Pass it to both `stream` and every
-`refresh` call, including calls that reuse a cache.
+Versions refer to individual segment records. A region can contain several versions.
 
-```js
-import { BlockConfig, SMToolConfig, createSmd3V2Styles } from 'starmade-decoder';
+| Segment | Supported input |
+| --- | --- |
+| 2 | Dense 24-bit big-endian zlib. Use the source installation's catalogue for inactive blocks. |
+| 3–5 | Dense 24-bit little-endian zlib and explicit empty records. |
+| 6 | Same as 3–5, plus uniform, bitmap (1, 2 or 4 bits per cell) and single-side edge records. |
+| 7 | Dense 32-bit little-endian LZ4, empty and all v6 optimized layouts. All six extra bits are preserved. |
 
-const catalogue = BlockConfig.load(SMToolConfig.fromData({
-  starmadeDir: '/game', worldDir: 'world0'
-}));
-const segmentOptions = { v2Styles: createSmd3V2Styles(catalogue) };
-const events = host.stream(source, { segmentOptions, parallel: true });
-const first = await host.refresh(source, null, null, { segmentOptions });
-```
+For a known legacy big-endian v7 zlib stream, pass `legacyV7ZlibBigEndian: true`
+in the Node host's segment options. Native LZ4 remains the default. Edge records
+require valid side normals from `data/IcoVectors.bin`. Versions outside 2–7 and
+pre-v6 optimized records are unsupported. Decoder writes v7 from v6 or v7
+source segments only. Reading older data does not enable lossless rewriting.
 
-Decoder uses the extra bit for styles 2, 4, 5 and 6. A stream that already
-discarded that bit cannot be repaired by rotating the mesh. Regenerate
-such streams from the original SMD3 files and invalidate downstream caches.
+`loadStarMadeGeometryResources` returns the catalogue and matching segment
+options. Reload both when the installation changes. Decoder merges installed
+and custom definitions with retired entries from the optional
+`data/config/BACKUP/BlockConfig.xml`. For v2 it restores orientations for
+inactive styles 2, 4, 5 and 6 before streaming. Never rotate canonical words
+a second time. Rebuild old streams and generated LOD caches from source.
+
+For an audit, pass `onOrientationIssue` in the segment options to collect
+unresolved cells. Without a known style, tolerant decoding keeps the stored
+four bits. Set `strictOrientations: true` to reject unresolved orientations.
+Use the same settings on every refresh, including cache hits.
+
+### Local compatibility check (2026-12-16)
+
+With Decoder 2.5.4 and StarMade 0.305.11, direct parsing and the Node
+host (workers, then warm cache) returned identical 32-bit cells for all
+189 regions across 48 blueprint folders, including docked entities.
+The sample covered Isanth B, Trade Outpost and the local Outcasts, Scavengers
+and Trading Guild blueprints. It contained 477 v2, 203 v3 and 24 v6 segments
+with 1,434,296 occupied cells. The catalogue resolved 9,841 retired cells.
+It changed 843 orientations compared with reading without a style table,
+including 10 on B110-11 and 33 on B150-18. No v2 ambiguity was reported.
+
+Research Station contained 39 v3 cells with ID 287. Their words and explicit
+orientations survived, but the installed catalogue lacked a visual definition.
+The version matrix in `npm run test:decoder` uses synthetic records, including
+v4, v5, v7 and a mixed region. These checks cover block data. They do not
+establish pixel parity with the game.
 
 ### Cache and selection
 
@@ -256,7 +284,22 @@ such streams from the original SMD3 files and invalidate downstream caches.
   responsible for rebuilding affected meshes, neighbours and lighting.
 - The demo uses direct decoding on Isanth and two workers on Trade Outpost.
   Both request complete, stable-order frames, in parallel with assets. The
-  preview and detailed bake can overlap. `receiveMs` measures consumption
-  after asset setup, `totalMs` includes the pending preview, and Resource Timing
-  measures the HTTP request. Camera filtering and revision exchange are opt-in
+  viewer uses the 256-pixel tile layout to start CPU work while the 4K
+  images decode. The preview waits for materials and the final pass also
+  waits for display assets. `receiveMs` measures stream consumption after
+  configuration is ready. `firstVisibleMs` and `totalMs` start immediately
+  before stream consumption and now include any outstanding atlas preparation.
+  `bakeMs` includes overlapping preview work and final mesh construction.
+  Compare navigation to `native-ready` for [cold loads](inspection-performance.md#repeated-cold-browser-loads).
+  Resource Timing measures the HTTP request. Camera filtering and revision exchange are opt-in
   Node APIs. Reloading the page always requests a complete v1 stream.
+
+## Initial camera priority
+
+The Vite demo accepts a finite coordinate triple on the blueprint stream,
+for example `/starmade-assets/blueprints/isanth.stream?camera=40,20,40`.
+It calls `view.focus({x, y, z})` before streaming. This prioritizes nearby
+segments without imposing a radius or dropping distant geometry. The query
+sets an initial position only. Hosts that track camera movement can update
+the active view directly. The packed reader reuses aligned frame storage on
+little-endian systems and retains a portable word conversion path.

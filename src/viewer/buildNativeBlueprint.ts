@@ -200,7 +200,7 @@ export function createNativeViewerScene(load: ViewerLoad, options: Omit<NativeBl
   const materials = createViewerMaterials(load, textures, sun);
   const ship = buildNativeBlueprint(load, {...options, layout: textures.layout, materials},prepared);
   const shadows = createStarMadeDirectionalShadowPipeline({
-    sceneBounds: new Box3().setFromObject(ship.root), viewCamera: camera,
+    instanceLodShadows: true, sceneBounds: new Box3().setFromObject(ship.root), viewCamera: camera,
     lightDirection: sun.direction ?? sun.position, cubeTextureLayers: textures.layers, mapSize: 2048, strength: 1
   });
   load.defer(() => shadows.renderTarget.dispose());

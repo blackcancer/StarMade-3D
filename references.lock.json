@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
-  "verifiedAt": "2026-12-15",
+  "verifiedAt": "2026-12-16",
   "decoder": {
     "repository": "blackcancer/StarMade-Decoder",
-    "commit": "b1b85001f7cbb02aee7adac0d523cbe1e2363bae",
-    "version": "2.5.2",
+    "commit": "c9f44ecddb88b0ecd0bf7f3b1ba423de7c2e917d",
+    "version": "2.5.4",
     "directory": "../StarMade-Decoder",
-    "packageBlob": "1f49cbdeb3eef6476b89ea4301f30cf6982642db"
+    "packageBlob": "c1bc48482550f0e382bfd4151d27592ec6d67f65"
   },
   "gameSource": {
     "repository": "blackcancer/StarMade-Open",
@@ -29,6 +29,6 @@
     "decoderValidationRun": 48824133536,
     "artifactId": 16545015521,
     "artifactSha256": "73b06755f08fdfb4a2305fda29daf7cf2d55ce18562ee7dda14842c7ee57f666",
-    "note": "Historical Decoder 2.3.0 evidence only, not validation of 2.5.2. This is not local StarMade-3D integration or pixel-parity evidence."
+    "note": "Historical Decoder 2.3.0 evidence only, not validation of 2.5.4. This is not local StarMade-3D integration or pixel-parity evidence."
   }
 }

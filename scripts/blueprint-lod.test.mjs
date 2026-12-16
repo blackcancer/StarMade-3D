@@ -90,7 +90,7 @@ test('host prepares all LOD levels beside SMD3, preserves nested docks and reads
       assert.deepEqual(record.mesh.colors.slice(0, 3), [1, 0, 0]);
     }
     const originalPath = process.env.PATH;
-    const load = mock.method(BlockConfig, 'load', () => { throw Error('Warm path parsed BlockConfig'); });
+    const load = mock.method(BlockConfig, 'loadWithHistory', () => { throw Error('Warm path parsed BlockConfig'); });
     let warm, preparedAgain;
     try {
       process.env.PATH = '/missing-lod-test-executables';
@@ -128,6 +128,12 @@ test('configuration, atlas and docking metadata changes invalidate generated pre
     assert.equal(await readBlueprintLod(f.blueprint, f.options), undefined);
     await writeFile(f.config, config);
     assert.ok(await readBlueprintLod(f.blueprint, f.options));
+    const backup = join(f.starmadeRoot, 'data/config/BACKUP/BlockConfig.xml');
+    await mkdir(join(backup, '..'));
+    await writeFile(backup, config);
+    assert.equal(await readBlueprintLod(f.blueprint, f.options), undefined);
+    await rm(backup);
+    assert.ok(await readBlueprintLod(f.blueprint, f.options));
     const texture = await readFile(f.texture);
     await writeFile(f.texture, png(0, 0, 255));
     assert.equal(await readBlueprintLod(f.blueprint, f.options), undefined);
@@ -159,7 +165,7 @@ test('block catalogue HTTP cache follows vanilla and custom file revisions', asy
   const f = await fixture();
   const previousRoot = process.env.STARMADE_DIR;
   process.env.STARMADE_DIR = f.starmadeRoot;
-  const load = mock.method(BlockConfig, 'load');
+  const load = mock.method(BlockConfig, 'loadWithHistory');
   let server;
   try {
     server = await createServer({ logLevel: 'silent', server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false, watch: null } });
@@ -172,7 +178,8 @@ test('block catalogue HTTP cache follows vanilla and custom file revisions', asy
       assert.equal(JSON.parse(json).elementInfo[0].identity.name, expectedName);
       return json;
     }
-    const before = await readCatalogue('Hull');
+    const [before, concurrent] = await Promise.all([readCatalogue('Hull'), readCatalogue('Hull')]);
+    assert.equal(concurrent, before);
     assert.equal(await readCatalogue('Hull'), before);
     const raw = await fetch(url, { headers: { 'accept-encoding': 'identity' } });
     assert.equal(raw.headers.get('content-encoding'), null);
@@ -194,6 +201,14 @@ test('block catalogue HTTP cache follows vanilla and custom file revisions', asy
     await rm(custom);
     await readCatalogue('Base');
     assert.equal(load.mock.callCount(), 4);
+    const backup = join(f.starmadeRoot, 'data/config/BACKUP/BlockConfig.xml');
+    await mkdir(join(backup, '..'));
+    await writeFile(join(f.starmadeRoot, 'data/config/BlockTypes.properties'), 'DAMAGE_PULSE_MODULE=417');
+    await writeFile(backup, original.replace('type="1"', 'type="DAMAGE_PULSE_MODULE_0"').replace('Hull', 'Retired'));
+    assert.match(await readCatalogue('Base'), /Retired/);
+    await rm(backup);
+    assert.doesNotMatch(await readCatalogue('Base'), /Retired/);
+    assert.equal(load.mock.callCount(), 6);
   } finally {
     if (server) await server.close();
     load.mock.restore();

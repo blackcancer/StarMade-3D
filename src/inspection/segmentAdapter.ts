@@ -1,6 +1,6 @@
 import type { BufferGeometry } from 'three';
 import { createStarMadeEncodedSegmentGeometryBatches, type StarMadeEncodedSegmentGeometryOptions } from '../geometry/segment.js';
-import { segmentBlockPosition } from '../starmade/segmentData.js';
+import { segmentBlockPosition, segmentKey } from '../starmade/segmentData.js';
 import { InspectionDocument, segmentsFromBlocks, type BlockPosition, type ResolvedBlock } from './model.js';
 import type { InspectionFaceHit } from './picking.js';
 
@@ -10,9 +10,10 @@ export function buildInspectionSegments(document: InspectionDocument, entityId: 
   const entity = document.entity(entityId);
   if (!entity) throw new Error('Unknown entity');
   const segments = segmentsFromBlocks(entity.blocks.filter(b => predicate({ ref: { entityId, position: b.position }, state: b.state })));
+  const neighborSegments = new Map(segments.map(s => [segmentKey(s.x, s.y, s.z), s]));
   const built: { origin: BlockPosition; batches: ReturnType<typeof createStarMadeEncodedSegmentGeometryBatches> }[] = [];
   try {
-    for (const segment of segments) built.push({ origin: [segment.x, segment.y, segment.z], batches: createStarMadeEncodedSegmentGeometryBatches({ ...options, segment, neighborSegments: segments }) });
+    for (const segment of segments) built.push({ origin: [segment.x, segment.y, segment.z], batches: createStarMadeEncodedSegmentGeometryBatches({ ...options, segment, neighborSegments }) });
   } catch (error) {
     for (const entry of built) { entry.batches.opaque.dispose(); entry.batches.blended.dispose(); }
     throw error;

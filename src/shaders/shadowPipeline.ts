@@ -6,6 +6,8 @@ import {
   DoubleSide,
   FloatType,
   Material,
+  InstancedMesh,
+  Mesh,
   Matrix4,
   MeshDepthMaterial,
   NearestFilter,
@@ -38,6 +40,8 @@ import {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export interface StarMadeDirectionalShadowOptions {
+  /** Batch repeated opaque LOD depth draws. Color and picking stay independent. */
+  readonly instanceLodShadows?: boolean;
   /** World-space direction the light comes from (normalized). Defaults to StarMade sun (450,900,0). */
   readonly lightDirection?: Vector3;
   /** Shadow map size in pixels. Default 1024. */
@@ -262,6 +266,48 @@ export function createStarMadeDirectionalShadowPipeline(
 
   let casterScenes: (Scene | null)[] = Array(splitCount).fill(null);
 
+  const groups = new Map<Scene, { batch: InstancedMesh<Mesh["geometry"], ShaderMaterial>; members: Mesh[] }[]>();
+  function releaseGroups() {
+    for (const list of groups.values()) for (const { batch } of list) {
+      batch.dispose();
+      batch.material.dispose();
+    }
+    groups.clear();
+  }
+
+  function groupCasters(scene: Scene) {
+    const repeats = new Map<string, Mesh[]>();
+    scene.traverse(child => {
+      if (!(child instanceof Mesh) || child.layers.mask !== 1) return;
+      // Ogre supplies material arrays even for a single full-range submesh.
+      const {geometry, material} = child;
+      if (Array.isArray(material)) {
+        const [group] = geometry.groups;
+        if (geometry.groups.length !== 1 || group.start !== 0 ||
+            group.count !== (geometry.index?.count ?? geometry.getAttribute('position').count) ||
+            material[group.materialIndex ?? 0] !== depthMaterials.lod) return;
+      } else if (material !== depthMaterials.lod) return;
+      const key = child.userData.starMadeDepthPrototype ?? child.geometry.uuid;
+      const list = repeats.get(key) ?? [];
+      list.push(child);
+      repeats.set(key, list);
+    });
+    const batches = [];
+    for (const members of repeats.values()) {
+      if (members.length < 2) continue;
+      const material = depthMaterials.lod.clone();
+      // Upload the exact CPU model-view product used by ordinary Three draws.
+      // Multiplying two float matrices in GLSL instead would change edge depth.
+      material.vertexShader = 'void main(){ gl_Position = projectionMatrix * (instanceMatrix * vec4(position,1.0)); }';
+      const batch = new InstancedMesh(members[0].geometry, material, members.length);
+      batch.frustumCulled = false;
+      for (const member of members) member.layers.disableAll();
+      scene.add(batch);
+      batches.push({ batch, members });
+    }
+    groups.set(scene, batches);
+  }
+
   let cachedMeshCount = 0;
   let cachedTriCount = 0;
   let boundRoots: readonly Object3D[] = [];
@@ -269,6 +315,7 @@ export function createStarMadeDirectionalShadowPipeline(
   let drawnRenderer: WebGLRenderer | undefined;
   primaryRenderTarget.addEventListener("dispose", () => {
     drawnRevision = undefined;
+    releaseGroups();
     for (const material of Object.values(depthMaterials)) material.dispose();
   });
 
@@ -281,11 +328,26 @@ export function createStarMadeDirectionalShadowPipeline(
         cachedMeshCount = stats.meshCount;
         cachedTriCount = stats.triangleCount;
       }
+      if (options.instanceLodShadows) groupCasters(scene);
       casterScenes[splitIdx] = scene;
     }
     const scene = casterScenes[splitIdx]!;
     for (let i = 0; i < boundRoots.length; i++) {
       syncCasterWorldTransform(boundRoots[i], scene.children[i]);
+    }
+    const batches = groups.get(scene);
+    if (batches?.length) {
+      scene.updateMatrixWorld(true);
+      const modelView = new Matrix4();
+      for (const {batch, members} of batches) {
+        batch.count = 0;
+        for (const mesh of members) {
+          let current: Object3D | null = mesh;
+          while (current?.visible) current = current.parent;
+          if (!current) batch.setMatrixAt(batch.count++, modelView.multiplyMatrices(splitCameras[splitIdx].matrixWorldInverse, mesh.matrixWorld));
+        }
+        batch.instanceMatrix.needsUpdate = true;
+      }
     }
     return scene;
   }
@@ -369,6 +431,7 @@ export function createStarMadeDirectionalShadowPipeline(
 
     _bindRoots(roots: readonly Object3D[]) {
       // Rebinding also explicitly invalidates topology/material snapshots.
+      releaseGroups();
       boundRoots = [...new Set(roots)];
       drawnRevision = undefined;
       casterScenes = Array(splitCount).fill(null);

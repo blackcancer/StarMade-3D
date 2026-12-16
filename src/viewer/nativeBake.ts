@@ -1,7 +1,7 @@
 import { BufferAttribute, BufferGeometry, DataTexture, IntType, LinearFilter, type TypedArray } from 'three';
 import type { NativeBlueprintOptions } from './buildNativeBlueprint.js';
 import { createStarMadeEncodedSegmentGeometryBatches } from '../geometry/segment.js';
-import { applyStarMadeBlockLightToEncodedCubeGeometry, bakeStarMadeFaceLighting } from '../geometry/blockLightGeometry.js';
+import { createFaceLightIndex, applyStarMadeBlockLightToEncodedCubeGeometry, bakeStarMadeFaceLighting } from '../geometry/blockLightGeometry.js';
 import { createStarMadeSegmentBlockLightScene, type StarMadeSegmentBlockLightScene } from '../starmade/blockLightScene.js';
 import { createStarMadeSurfaceLightSampler, type StarMadeSurfaceLightOptions, type StarMadeLightOcclusionTriangle } from '../starmade/blockLighting.js';
 import { starMadeSegmentBlockInstanceKey, createStarMadeLodOcclusionResolver } from '../starmade/lodInstancing.js';
@@ -68,8 +68,8 @@ export function bakeNativeBlueprint(input: BakeInput) {
     modelOcclusion: ({entityName,segment,blockIndex}) =>
       input.triangles.get(starMadeSegmentBlockInstanceKey(entityName,segment,blockIndex))
   });
-  const {emissionPoints,surfaceLight} = nativeSurface(lighting);
-  const directSurfaceLight = createStarMadeSurfaceLightSampler(lighting.volume, { emissionPoints });
+  const {surfaceLight} = nativeSurface(lighting);
+  const lightIndex = createFaceLightIndex(lighting.volume);
   const detailedLightCells = new Set<string>();
   for (const {blockDefinition, gridPosition: [x,y,z]} of lighting.occupied) {
     if (!blockDefinition.slab && !/^Grate/.test(blockDefinition.lodShape)) continue;
@@ -100,7 +100,7 @@ export function bakeNativeBlueprint(input: BakeInput) {
         if (!geometry.getAttribute('position').count) return;
         const faceLightMap = bakeStarMadeFaceLighting(geometry, blockLightOrigin, {
           volume: lighting.volume, volumeShift: lighting.shift,
-          sample: directSurfaceLight,
+          lightIndex, sample: surfaceLight.direct,
           refine: (grid) => detailedLightCells.has(grid.join(",")) && !emitterCells.has(grid.join(","))
         });
         applyStarMadeBlockLightToEncodedCubeGeometry(

@@ -359,6 +359,7 @@ export function createStarMadeLodInstance(
       if (!(child instanceof Mesh)) return;
       const positions = child.geometry.getAttribute("position"), normals = child.geometry.getAttribute("normal");
       if (!positions || !normals) return;
+      child.userData.starMadeDepthPrototype = child.geometry.uuid;
       const geometry = child.geometry.clone();
       const colors = new Float32Array(positions.count * 3);
       const byVertex = new Map<string, ReturnType<typeof sample>>();

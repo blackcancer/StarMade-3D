@@ -1,8 +1,8 @@
 import { SRGBColorSpace, TextureLoader, type Group } from 'three';
 import { loadStarMadeShaderSources, createStarMadeDisplayPanel, starMadeDisplayKey, type StarMadeDisplayText, type InspectionBlock } from '../../src/index.js';
 
-export async function loadDisplayAssets() {
-  await loadStarMadeShaderSources('/starmade-assets/shaders.json');
+export async function loadDisplayAssets(loadShaders = true) {
+  if (loadShaders) await loadStarMadeShaderSources('/starmade-assets/shaders.json');
   const response = await fetch('/starmade-assets/display/Monda-Regular.ttf');
   if (!response.ok) throw Error('Native display font unavailable');
   const face = await new FontFace('StarMadeDisplay', await response.arrayBuffer()).load();

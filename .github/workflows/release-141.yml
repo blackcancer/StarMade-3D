@@ -1,5 +1,5 @@
 # Keep this filename stable for the npm trusted publisher.
-name: Release StarMade-3D 1.4.2
+name: Release StarMade-3D 1.5.0
 on:
   push:
     branches: [main]
@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: blackcancer/StarMade-Decoder
-          ref: b1b85001f7cbb02aee7adac0d523cbe1e2363bae
+          ref: c9f44ecddb88b0ecd0bf7f3b1ba423de7c2e917d
           path: StarMade-Decoder
           persist-credentials: false
       # This reference repository is private. No native corpus is committed here
@@ -77,24 +77,24 @@ jobs:
         working-directory: StarMade-3D
         run: |
           set -euo pipefail
-          test "$(node -p "require('./package.json').version")" = 1.4.2
+          test "$(node -p "require('./package.json').version")" = 1.5.0
           npm run lod:prepare -- "$STARMADE_DIR/blueprints/Isanth Type-PNR-25-B"
           node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 8001 --strictPort > "$RUNNER_TEMP/vite.log" 2>&1 &
           server=$!
           trap 'kill "$server" || true' EXIT
           curl -fsS --retry 8 --retry-connrefused http://127.0.0.1:8001/isanth.html -o /dev/null
-          npm run release:qualify || { tail -30 "$(ls -t validation/v1.4.2/logs/*.log | head -1)"; exit 1; }
+          npm run release:qualify || { tail -30 "$(ls -t validation/v1.5.0/logs/*.log | head -1)"; exit 1; }
           npm run release:check
-          if grep -F MaxListenersExceededWarning validation/v1.4.2/logs/release-code.log; then exit 1; fi
+          if grep -F MaxListenersExceededWarning validation/v1.5.0/logs/release-code.log; then exit 1; fi
           test -s coverage/lcov.info
           mkdir "$RUNNER_TEMP/out"
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/out"
           cp RELEASE_NOTES.md "$RUNNER_TEMP/out/notes.md"
           cd "$RUNNER_TEMP/out"
-          sha256sum starmade-3d-1.4.2.tgz > SHA256SUMS
+          sha256sum starmade-3d-1.5.0.tgz > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
-          name: qualified-142
+          name: qualified-150
           path: ${{ runner.temp }}/out/
           if-no-files-found: error
           retention-days: 7
@@ -107,7 +107,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: qualified-142
+          name: qualified-150
       - name: Require successful validation on the same revision and publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -122,12 +122,12 @@ jobs:
           done
           test "$result" = success
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
-          if ! gh release view v1.4.2 -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release create v1.4.2 -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "StarMade-3D 1.4.2" --notes-file notes.md starmade-3d-1.4.2.tgz SHA256SUMS
+          if ! gh release view v1.5.0 -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create v1.5.0 -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "StarMade-3D 1.5.0" --notes-file notes.md starmade-3d-1.5.0.tgz SHA256SUMS
           fi
-          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/v1.4.2" --jq .sha)" = "$GITHUB_SHA"
-          gh release download v1.4.2 -R "$GITHUB_REPOSITORY" -D verify -p '*.tgz'
-          cmp starmade-3d-1.4.2.tgz verify/starmade-3d-1.4.2.tgz
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/v1.5.0" --jq .sha)" = "$GITHUB_SHA"
+          gh release download v1.5.0 -R "$GITHUB_REPOSITORY" -D verify -p '*.tgz'
+          cmp starmade-3d-1.5.0.tgz verify/starmade-3d-1.5.0.tgz
   npmjs:
     needs: github
     runs-on: ubuntu-latest
@@ -137,24 +137,24 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: qualified-142
+          name: qualified-150
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
       - run: |
           set -euo pipefail
           sha256sum -c SHA256SUMS
-          file=starmade-3d-1.4.2.tgz
+          file=starmade-3d-1.5.0.tgz
           url=https://registry.npmjs.org/starmade-3d
           expected="sha512-$(openssl dgst -sha512 -binary "$file" | openssl base64 -A)"
-          status=$(curl -sS -o metadata.json -w '%{http_code}' "$url/1.4.2")
+          status=$(curl -sS -o metadata.json -w '%{http_code}' "$url/1.5.0")
           case "$status" in
             404) npm publish "./$file" --access public --ignore-scripts --provenance --registry=https://registry.npmjs.org/ ;;
             200) test "$(jq -r .dist.integrity metadata.json)" = "$expected" ;;
             *) exit 1 ;;
           esac
           for i in {1..80}; do
-            if curl -fsS --max-time 10 "$url/1.4.2" -o metadata.json &&
+            if curl -fsS --max-time 10 "$url/1.5.0" -o metadata.json &&
                curl -fsS --max-time 15 "$url/-/$file" -o npm.tgz; then
               test "$(jq -r .dist.integrity metadata.json)" = "$expected"
               cmp "$file" npm.tgz
@@ -179,7 +179,7 @@ jobs:
       - name: Fetch and verify the published archive
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: v1.4.2
+          RELEASE_TAG: v1.5.0
         run: |
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -217,7 +217,7 @@ jobs:
           PY
       - name: Test the scoped package
         env:
-          RELEASE_TAG: v1.4.2
+          RELEASE_TAG: v1.5.0
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/consumer"
@@ -237,7 +237,7 @@ jobs:
       - name: Publish and verify the scoped version
         env:
           NODE_AUTH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: v1.4.2
+          RELEASE_TAG: v1.5.0
         run: |
           set -euo pipefail
           version="${RELEASE_TAG#v}"

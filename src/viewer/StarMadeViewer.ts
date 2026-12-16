@@ -1,4 +1,4 @@
-import { Box3, Vector3, type Object3D, type OrthographicCamera, type PerspectiveCamera, type Scene, type WebGLRenderer } from 'three';
+import { Box3, Frustum, Matrix4, Mesh, Vector3, type Object3D, type OrthographicCamera, type PerspectiveCamera, type Scene, type WebGLRenderer } from 'three';
 import { prepareNativeBake, type BakeOptions } from './bakeCache.js';
 import { createNativeViewerScene } from './buildNativeBlueprint.js';
 import { createStarMadeBlueprintLodScene, type StarMadeBlueprintLodSceneData } from './createBlueprintLodScene.js';
@@ -27,6 +27,8 @@ export interface StarMadeViewerOptions {
   camera: Camera;
   renderer: WebGLRenderer;
   target: Vector3;
+  /** Tight color-pass culling for native, undisplaced segment meshes. */
+  cullSegments?: boolean;
   /** Optional scheduler for hosts that own the frame clock. */
   clock?: Pick<Window, 'requestAnimationFrame' | 'cancelAnimationFrame'>;
   onProgress?(phase: string, value: AssetProgress): void;
@@ -212,7 +214,8 @@ export class StarMadeViewer {
         else this.flight = undefined;
       }
       this.active?.ship.update?.(seconds);
-      renderer.render(scene, camera);
+      if (this.options.cullSegments) renderVisibleSegments(renderer, scene, camera);
+      else renderer.render(scene, camera);
       this.active?.ship.afterRender?.();
       if (this.continuous) this.invalidate();
     });
@@ -228,4 +231,23 @@ export class StarMadeViewer {
     if (this.frameId !== undefined) this.clock.cancelAnimationFrame(this.frameId);
     this.frameId = undefined;
   }
+}
+
+/** The shadow pass runs before this test. Never remove off-screen occluders from it. */
+function renderVisibleSegments(renderer: WebGLRenderer, scene: Scene, camera: Camera) {
+  scene.updateMatrixWorld();
+  camera.updateWorldMatrix(true, false);
+  const frustum = new Frustum().setFromProjectionMatrix(new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+  const box = new Box3();
+  const hidden: Mesh[] = [];
+  scene.traverseVisible(mesh => {
+    if (!(mesh instanceof Mesh) || !mesh.userData.starMadeGridOrigin || !mesh.geometry.boundingBox) return;
+    box.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld).expandByScalar(0.5);
+    if (!frustum.intersectsBox(box)) {
+      mesh.visible = false;
+      hidden.push(mesh);
+    }
+  });
+  try { renderer.render(scene, camera); }
+  finally { for (const mesh of hidden) mesh.visible = true; }
 }

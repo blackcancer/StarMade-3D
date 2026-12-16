@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { resolve, join, basename, relative } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { Color, SRGBColorSpace } from 'three';
+import { loadStarMadeGeometryResources } from '../../dist/node/geometry.js';
 import { readStarMadeLodCache, buildStarMadeLodCache } from '../../dist/node/lodCache.js';
 import { createStarMadeBlueprintLod } from '../../dist/geometry/blueprintLod.js';
 import { streamStarMadeInspection } from '../../dist/inspection/streaming.js';
@@ -11,7 +12,7 @@ import { inspectionDocumentFromBlueprint } from '../../dist/inspection/blueprint
 import { blockDefinitionFromElementInfo } from '../../dist/starmade/blockConfig.js';
 
 const hash = data => createHash('sha256').update(data).digest('hex');
-const generator = 'starmade-blueprint-lod/1/average-linear-color/steps-1-2-4';
+const generator = 'starmade-blueprint-lod/2/average-linear-color/steps-1-2-4';
 const MAX_BLUEPRINT_BYTES = 512 * 1024 * 1024;
 const MAX_REGION_BYTES = 128 * 1024 * 1024;
 const MAX_BLUEPRINT_SEGMENTS = 512; // Decoder's 16 Mi block budget, at 32³ cells per segment.
@@ -55,7 +56,7 @@ async function listSources(input) {
 }
 async function assets(starmadeRoot) {
   const root=resolve(starmadeRoot), config=[];
-  for(const file of ['data/config/BlockConfig.xml','data/config/BlockTypes.properties','customBlockConfig/BlockConfigImport.xml','data/IcoVectors.bin']) config.push([file,await optionalFile(join(root,file))]);
+  for(const file of ['data/config/BlockConfig.xml','data/config/BlockTypes.properties','data/config/BACKUP/BlockConfig.xml','customBlockConfig/BlockConfigImport.xml','data/IcoVectors.bin']) config.push([file,await optionalFile(join(root,file))]);
   const atlases=[];
   for(const layer of [0,1,2,3,7]) {
     const names=layer===7 ? ['customBlockTextures/64/custom.png','data/textures/customTemplates/64/custom.png'] : [`data/textures/block/Default/64/t00${layer}.png`];
@@ -79,8 +80,7 @@ async function snapshot(input,starmadeRoot) {
   return {...listing,resource,identity:hash(JSON.stringify([resource.fingerprint,metadataKey,listing.sources.map(s=>[s.regionPath,s.fingerprint])]))};
 }
 async function palette(resource) {
-  const {BlockConfig,SMToolConfig}=await import('starmade-decoder');
-  const blockConfig=BlockConfig.load(SMToolConfig.fromData({starmadeDir:resource.root,worldDir:'world0'}));
+  const {catalogue,segmentOptions}=loadStarMadeGeometryResources(resource.root);
   const colors=new Map();
   for(const atlas of resource.atlases) {
     // Average in linear light, keeping only one RGB texel per native atlas tile.
@@ -98,25 +98,25 @@ async function palette(resource) {
     for(let tile=0;tile<256;tile++) colors.set(atlas.layer*256+tile,new Color().setRGB(data[tile*3]/255,data[tile*3+1]/255,data[tile*3+2]/255,SRGBColorSpace).toArray());
   }
   const table=new Map(),definitions=new Map();
-  for(const info of blockConfig.elementInfo) {
+  for(const block of catalogue) {
+    const info=catalogue.getElementInfoById(block.id);
     const def=blockDefinitionFromElementInfo(info); definitions.set(def.id,def);
     const sides=Object.values(def.textures).map(id=>colors.get(Math.abs(id))??[.25,.25,.25]);
     const color=[0,1,2].map(i=>Math.round(sides.reduce((n,c)=>n+c[i],0)/sides.length*255)/255);
     const emission=def.lightSource ? def.lightSourceColor.slice(0,3).map(v=>Math.max(0,Math.min(1,v))) : [0,0,0];
     table.set(def.id,{color,emission,group:JSON.stringify([color,emission,def.transparent])});
   }
-  return {lookup:type=>table.get(type),definitions};
+  return {lookup:type=>table.get(type),definitions,segmentOptions};
 }
-async function decode(state) {
-  const {inspectBlueprint,streamSmd3,readIcoSideNormals}=await import('starmade-decoder');
-  const sideNormals=readIcoSideNormals(await regularFile(join(state.resource.root,'data/IcoVectors.bin')));
+async function decode(state,segmentOptions) {
+  const {inspectBlueprint,streamSmd3}=await import('starmade-decoder');
   const records=[], nodes=[];
   const segments = new Map();
   let segmentIndex = 0;
   async function* events() {
     if(state.loose) {
       yield {kind:'entity',path:basename(state.root),parentPath:null,name:basename(state.root)};
-      for await(const e of streamSmd3(state.root,{sideNormals})) {
+      for await(const e of streamSmd3(state.root,segmentOptions)) {
         if(e.kind==='segment'){const raw={...e,entityPath:basename(state.root),regionPath:basename(state.root)};records.push(raw);yield raw;}
         else yield e;
       }
@@ -127,7 +127,7 @@ async function decode(state) {
       }
       const manifest = await inspectBlueprint(state.root, {
         maxTotalBytes: MAX_BLUEPRINT_BYTES - regionBytes,
-        segmentOptions: { sideNormals, maxInputBytes: MAX_REGION_BYTES }
+        segmentOptions: { ...segmentOptions, maxInputBytes: MAX_REGION_BYTES }
       });
       if (manifest.end.status !== 'complete') {
         yield manifest.end;
@@ -188,7 +188,7 @@ export async function prepareBlueprintLod(input,{starmadeRoot}) {
   const state = await snapshot(input,starmadeRoot);
   const cached = await readSnapshotCaches(state,input,starmadeRoot);
   if (cached) return cached;
-  const visual=await palette(state.resource), decoded=await decode(state), records=decoded.records, caches=[];
+  const visual=await palette(state.resource), decoded=await decode(state,visual.segmentOptions), records=decoded.records, caches=[];
   const transformed=inspectionDocumentFromBlueprint(decoded.nodes,visual.definitions,'lod');
   const nodes=decoded.nodes.map(node=>({...node,transform:transformed.document.entity(node.id).transform,diagnostics:transformed.diagnostics.filter(d=>d.entityId===node.id)}));
   if((await snapshot(input,starmadeRoot)).identity!==state.identity)throw Error('LOD sources changed during decoding');

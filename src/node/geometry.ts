@@ -1,9 +1,23 @@
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
+  BlockConfig, SMToolConfig, Smd3OrientationContext, readIcoSideNormals,
   GeometryPool, GeometrySelection, SegmentCache, streamGeometry, captureGeometry, diffGeometry, applyGeometry,
   type GeometryRevision, type GeometryTarget, type GeometryOptions, type GeometryUpdate
 } from 'starmade-decoder';
 import { segmentFromStarMadeWords, type StarMadeStreamedSegment } from '../inspection/streaming.js';
+
+/** Load once per installation revision. Reuse the same catalogue for meshes and SMD3 migration. */
+export function loadStarMadeGeometryResources(starmadeDir: string) {
+  const config = SMToolConfig.fromData({ starmadeDir, worldDir: 'world0' });
+  const catalogue = BlockConfig.loadWithHistory(config);
+  const vectors = resolve(starmadeDir, 'data/IcoVectors.bin');
+  const segmentOptions = {
+    orientationContext: Smd3OrientationContext.fromCatalogue(catalogue),
+    sideNormals: existsSync(vectors) ? readIcoSideNormals(readFileSync(vectors)) : undefined
+  };
+  return { catalogue, segmentOptions };
+}
 
 type Point = { x: number; y: number; z: number };
 

@@ -54,6 +54,18 @@ function face(overrides: Partial<StarMadeBlockLightShapeFace> = {}): StarMadeBlo
 }
 
 describe("block light sampling at boundaries", () => {
+  it("keeps source-only cells distinct across volumes and packed coordinate boundaries", () => {
+    const near = cell([-65536,1,1], [.25,0,0]);
+    const far = cell([65536,1,1], [0,0,.75]);
+    const source: StarMadeBlockLightVolume = {
+      ...volume([], [near, far]), sources: [{grid:[65536,0], color:[0,0,1,1]}]
+    };
+    expect(getStarMadeBlockLightFaceLight(source, [65536,1,0], 0)).toEqual([0,0,.75,.5]);
+    expect(getStarMadeBlockLightFaceLight(source, [-65536,1,0], 0)).toBeNull();
+    expect(getStarMadeBlockLightVolumeCell(source, near.position)).toBe(near);
+    expect(getStarMadeBlockLightFaceLight({...source, sources:[]}, [65536,1,0], 0)).toBeNull();
+  });
+
   it("reflects blue from a lit wall onto a surface facing away from the lamp, without leaking through blockers", () => {
     const target = [2, 2, 2] as const;
     const point = [2, 2, 2.45] as const;
@@ -67,7 +79,10 @@ describe("block light sampling at boundaries", () => {
     const direct = createStarMadeSurfaceLightSampler(scene());
     expect(direct(point, normal, target)).toEqual([0, 0, 0]);
     const withBounce = (obstacle?: StarMadeBlockLightSolid) => createStarMadeSurfaceLightSampler(scene(obstacle), { bounceAlbedo: 0.65 });
-    const blue = withBounce()(point, normal, target);
+    const sampler = withBounce();
+    expect(sampler.direct(point, normal, target)).toEqual(direct(point, normal, target));
+    expect(sampler([40,40,40],normal,[40,40,40])).toEqual([0,0,0]);
+    const blue = sampler(point, normal, target);
     const report = withBounce().inspect(point, normal, target);
     expect(report.indirect).toEqual(blue);
     expect(report.direct).toEqual([0,0,0]);

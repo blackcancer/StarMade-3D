@@ -135,3 +135,14 @@ it('keeps nested ATTACHED_0 docks distinct in the detailed preview', async () =>
   expect(scene.entities[2].parentId).toBe(child.path);
   expect(scene.entities.map(node => node.segments.length)).toEqual([0, 1, 1]);
 });
+
+it('handles native and portable little-endian wire access at non-zero offsets', async () => {
+  const { writeFrameWords, takeFrameWords } = await import('../src/inspection/wireWords.js');
+  const input = new Uint32Array([0,0xdeadbeef,0xffffffff,0]).subarray(1,3);
+  for (const native of [true,false]) {
+    const bytes = new Uint8Array(16);
+    writeFrameWords(bytes.subarray(2),2,input,native);
+    expect([...bytes.slice(4,12)]).toEqual([239,190,173,222,255,255,255,255]);
+    expect(takeFrameWords(bytes.subarray(4,12),native)).toEqual(input);
+  }
+});
