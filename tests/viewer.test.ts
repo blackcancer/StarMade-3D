@@ -312,6 +312,10 @@ it('persists exact buffers, invalidates changed content and handles cancellation
     const hit=await prepareNativeBake(options,controller.signal);
     expect(hit.cacheStatus).toBe('hit');
     expect(hit.bake).toEqual(first.bake);
+    const compact=await prepareNativeBake(options,controller.signal,{renderOnly:true});
+    expect(compact.bake.lighting.volume.cells).toEqual([]);
+    expect(compact.bake.batches).toEqual(first.bake.batches);
+    expect(hit.bake.lighting.volume.cells.length).toBeGreaterThan(0);
     expect(bakeTransfers(hit).length).toBeGreaterThan(1);
     options.sun.occlusionFloor=.2;
     expect((await prepareNativeBake(options,controller.signal)).cacheStatus).toBe('miss');

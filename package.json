@@ -91,6 +91,7 @@
   "devDependencies": {
     "@types/node": "^24.19.5",
     "@types/three": "^0.164.1",
+    "@webgpu/types": "0.1.69",
     "starmade-decoder": "file:../StarMade-Decoder",
     "typescript": "^5.9.3",
     "vite": "^7.3.8",

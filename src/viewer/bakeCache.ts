@@ -1,8 +1,9 @@
-import { bakeNativeBlueprint, nativeBakeInput, type BakeInput, type NativeBake } from './nativeBake.js';
+import type {LightBackend} from '../starmade/lightRays.js';
+import { bakeAccelerated, nativeBakeInput, type BakeInput, type NativeBake } from './nativeBake.js';
 import type { NativeBlueprintOptions } from './buildNativeBlueprint.js';
 
-export interface BakeJob { input: BakeInput; cache: boolean }
-export interface BakeResult { bake: NativeBake; cacheStatus: 'hit' | 'miss' | 'disabled' | 'unavailable' }
+export interface BakeJob { input: BakeInput; cache: boolean; renderOnly?:boolean; backend?:LightBackend }
+export interface BakeResult { backend?:'cpu'|'webgpu'; bake: NativeBake; cacheStatus: 'hit' | 'miss' | 'disabled' | 'unavailable' }
 
 async function fingerprint(input: BakeInput) {
   const {entities,blockDefinitions,triangles,renderedLodBlockKeys,layout,occlusionFloor} = input;
@@ -36,7 +37,14 @@ function access(db: IDBDatabase, key: string, value?: NativeBake) {
 }
 
 /** Run in a module worker or directly. Storage errors never suppress a valid render. */
-export async function executeBakeJob({input,cache}: BakeJob): Promise<BakeResult> {
+export async function executeBakeJob({input,cache,renderOnly,backend='auto'}: BakeJob): Promise<BakeResult> {
+  // No inspection data is needed after rasterization unless an Ogre instance
+  // still needs per-vertex lighting on the receiving side.
+  function output(bake:NativeBake){
+    if(!renderOnly || bake.renderedLodBlockKeys.size)return bake;
+    const {lighting}=bake;
+    return {...bake,lighting:{...lighting,occupied:[],volume:{...lighting.volume,cells:[],sources:[],solids:[]}}};
+  }
   let db: IDBDatabase | undefined;
   let key = '';
   let cacheStatus: BakeResult['cacheStatus'] = 'disabled';
@@ -46,18 +54,18 @@ export async function executeBakeJob({input,cache}: BakeJob): Promise<BakeResult
         key = await fingerprint(input);
         db = await openCache(indexedDB);
         const bake = await access(db,key);
-        if (bake) return {bake,cacheStatus:'hit'};
+        if (bake) return {bake:output(bake),cacheStatus:'hit'};
         cacheStatus = 'miss';
       } catch {
         cacheStatus = 'unavailable';
       }
     }
-    const bake = bakeNativeBlueprint(input);
+    const {bake,backend:actual} = await bakeAccelerated(input,backend);
     if (db) {
       try { await access(db,key,bake); }
       catch { cacheStatus = 'unavailable'; }
     }
-    return {bake,cacheStatus};
+    return {bake:output(bake),cacheStatus,backend:actual};
   } finally { db?.close(); }
 }
 
@@ -75,12 +83,12 @@ export function bakeTransfers(result: BakeResult) {
   return [...buffers];
 }
 
-export interface BakeOptions { worker?: () => Worker; cache?: boolean }
+export interface BakeOptions { renderOnly?:boolean; backend?:LightBackend; worker?: () => Worker; cache?: boolean }
 
 export async function prepareNativeBake(options: Omit<NativeBlueprintOptions,'materials'>, signal: AbortSignal,
-  {worker, cache = true}: BakeOptions = {}): Promise<BakeResult> {
+  {worker, renderOnly, backend, cache = true}: BakeOptions = {}): Promise<BakeResult> {
   signal.throwIfAborted();
-  const job = {input:nativeBakeInput(options),cache};
+  const job = {input:nativeBakeInput(options),cache,renderOnly,backend};
   if (worker) {
     try {
       const task = worker();

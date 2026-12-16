@@ -2,8 +2,8 @@ import { BufferAttribute, BufferGeometry, DataTexture, IntType, LinearFilter, ty
 import type { NativeBlueprintOptions } from './buildNativeBlueprint.js';
 import { createStarMadeEncodedSegmentGeometryBatches } from '../geometry/segment.js';
 import { createFaceLightIndex, applyStarMadeBlockLightToEncodedCubeGeometry, bakeStarMadeFaceLighting } from '../geometry/blockLightGeometry.js';
-import { createStarMadeSegmentBlockLightScene, type StarMadeSegmentBlockLightScene } from '../starmade/blockLightScene.js';
-import { createStarMadeSurfaceLightSampler, type StarMadeSurfaceLightOptions, type StarMadeLightOcclusionTriangle } from '../starmade/blockLighting.js';
+import { prepareSegmentLighting, type StarMadeSegmentBlockLightSceneOptions, createStarMadeSegmentBlockLightScene, type StarMadeSegmentBlockLightScene } from '../starmade/blockLightScene.js';
+import { traceNativeVolume,createStarMadeSurfaceLightSampler, type StarMadeSurfaceLightOptions, type StarMadeLightOcclusionTriangle } from '../starmade/blockLighting.js';
 import { starMadeSegmentBlockInstanceKey, createStarMadeLodOcclusionResolver } from '../starmade/lodInstancing.js';
 import { STARMADE_SEGMENT_DIM } from '../starmade/segmentData.js';
 
@@ -61,13 +61,24 @@ export function unpackBatch(data: PackedGeometry) {
   return {geometry,faceLightMap};
 }
 
-export function bakeNativeBlueprint(input: BakeInput) {
-  const {entities:sceneEntities, blockDefinitions, layout, renderedLodBlockKeys} = input;
-  const lighting = createStarMadeSegmentBlockLightScene({
-    entities: sceneEntities, blockDefinitions, rayCount:128,
+import type {LightBackend} from '../starmade/lightRays.js';
+
+function sceneOptions(input:BakeInput):StarMadeSegmentBlockLightSceneOptions {
+  return {
+    entities:input.entities,blockDefinitions:input.blockDefinitions,rayCount:128,
     modelOcclusion: ({entityName,segment,blockIndex}) =>
       input.triangles.get(starMadeSegmentBlockInstanceKey(entityName,segment,blockIndex))
-  });
+  };
+}
+
+export async function bakeAccelerated(input:BakeInput,backend:LightBackend){
+  const {scene,input:volumeInput}=prepareSegmentLighting(sceneOptions(input));
+  const {volume,backend:actual}=await traceNativeVolume(volumeInput,backend);
+  return {bake:bakeNativeBlueprint(input,{...scene,volume}),backend:actual};
+}
+
+export function bakeNativeBlueprint(input:BakeInput,lighting=createStarMadeSegmentBlockLightScene(sceneOptions(input))) {
+  const {entities:sceneEntities, blockDefinitions, layout, renderedLodBlockKeys} = input;
   const {surfaceLight} = nativeSurface(lighting);
   const lightIndex = createFaceLightIndex(lighting.volume);
   const detailedLightCells = new Set<string>();

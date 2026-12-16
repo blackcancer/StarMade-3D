@@ -64,9 +64,12 @@ const EMPTY_BOUNDS: StarMadeSegmentSceneBounds = Object.freeze({
   max: ZERO_OFFSET
 });
 
-export function createStarMadeSegmentBlockLightScene(
-  options: StarMadeSegmentBlockLightSceneOptions
-): StarMadeSegmentBlockLightScene {
+export function createStarMadeSegmentBlockLightScene(options: StarMadeSegmentBlockLightSceneOptions): StarMadeSegmentBlockLightScene {
+  const {input,scene}=prepareSegmentLighting(options);
+  return {...scene,volume:computeStarMadeBlockLightVolume(input)};
+}
+
+export function prepareSegmentLighting(options:StarMadeSegmentBlockLightSceneOptions){
   const rawOccupied = collectStarMadeSegmentSceneOccupiedBlocks(options.entities, options.blockDefinitions);
   const bounds = rawOccupied.length > 0 ? computeStarMadeSegmentSceneBounds(rawOccupied) : EMPTY_BOUNDS;
   const shift = starMadeSegmentSceneBlockLightShift(bounds);
@@ -93,13 +96,13 @@ export function createStarMadeSegmentBlockLightScene(
       ...(triangles ? { overrides: { occlusionTriangles: triangles, rayPassable: false } } : {})
     });
   });
-  const volume = computeStarMadeBlockLightVolume({
+  const input = {
     size,
     sources,
     solids,
     rayCount: options.rayCount,
     rayLength: options.rayLength
-  });
+  };
   const lightSourceTypes = [
     ...new Set(
       occupied
@@ -108,8 +111,7 @@ export function createStarMadeSegmentBlockLightScene(
     )
   ].sort();
 
-  return {
-    volume,
+  const scene = {
     shift,
     size,
     bounds,
@@ -122,6 +124,7 @@ export function createStarMadeSegmentBlockLightScene(
     inactiveLightSourceBlocks: sources.filter((source) => !source.active).length,
     lightSourceTypes
   };
+  return {input,scene};
 }
 
 export function collectStarMadeSegmentSceneOccupiedBlocks(
