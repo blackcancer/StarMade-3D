@@ -279,3 +279,14 @@ function lightingFixture(withNeighbor = true): StarMadeBlockLightVolume {
     rayCount: 128, rayLength: 22, colorPerm: 31, lightScale: 1.28
   };
 }
+
+it("keeps overlapping, fractional and distant emitters in their original atlas tiles",()=>{
+  const shape=createStarMadeEncodedCubeGeometry({visibleSides:[true,false,false,false,false,false]});
+  const volume=computeStarMadeBlockLightVolume({size:[12,12,12],rayCount:1,sources:[
+    {grid:[1,1],position:[5,5,0.2],color:[1,0,0,1]},
+    {grid:[2,2],position:[5,5,9.4],color:[0,1,0,1]},
+    {grid:[2,2],position:[10,5,8],color:[0,0,1,1]}]});
+  const texture=bakeStarMadeFaceLighting(shape,[-16,-16,-16],{volume,volumeShift:[5,5,5],sample:()=>[1,0,.5]});
+  expect(texture.image.data.slice(64,68)).toEqual(new Uint8Array([255,0,128,0]));
+  texture.dispose();
+});

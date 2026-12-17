@@ -58,13 +58,12 @@ for (let py = 0; py < resolution; py++) for (let px = 0; px < resolution; px++) 
 /** Snapshot of the emitter neighbourhood, scoped to a single lighting bake. */
 export function createFaceLightIndex(volume: StarMadeBlockLightVolume) {
   const sources = volume.sources.map(source => source.position ?? [source.grid[0], 1, source.grid[1]]);
-  const nearby = new Set(sources.flatMap(([x,y,z]) => {
-    const cells: string[] = [];
+  const nearby = new Set<string>();
+  for (const [x,y,z] of sources) {
     for (let dz = -lightRadius; dz <= lightRadius; dz++) for (let dy = -lightRadius; dy <= lightRadius; dy++) for (let dx = -lightRadius; dx <= lightRadius; dx++) {
-      if (dx * dx + dy * dy + dz * dz < lightRadius ** 2) cells.push(`${Math.round(x) + dx},${Math.round(y) + dy},${Math.round(z) + dz}`);
+      if (dx * dx + dy * dy + dz * dz < lightRadius ** 2) nearby.add(`${Math.round(x) + dx},${Math.round(y) + dy},${Math.round(z) + dz}`);
     }
-    return cells;
-  }));
+  }
   return { sources, nearby };
 }
 
@@ -88,13 +87,27 @@ export function bakeStarMadeFaceLighting(
   const mask = new Uint8Array(positions.count);
   const { sources, nearby } = options.lightIndex ?? createFaceLightIndex(options.volume);
   const sampleFaces: { grid: StarMadeGridPoint3; normal: StarMadeGridPoint3; corners: StarMadeGridPoint3[]; vertex: number }[] = [];
+  // Adjacent faces normally belong to the same block. Only the neighbourhood
+  // test is shared: refine may depend on the caller's per-face state.
+  let previous = NaN;
+  let candidate: StarMadeGridPoint3 | undefined;
   for (let faceIndex = 0; faceIndex < faces.length; faceIndex++) {
     const face = faces[faceIndex];
     if (!face.surface) continue;
     const vertex = faceIndex * 4;
-    const local = decodeEncodedCubeLocalPosition(encoded.getX(vertex));
-    const grid = local.map((value, axis) => Math.round(value + worldOffset[axis] + options.volumeShift[axis])) as [number, number, number];
-    if (!nearby.has(grid.join(",")) || options.refine?.(grid) === false) continue;
+    const code = Math.trunc(encoded.getX(vertex)) % 65536;
+    if (previous !== code) {
+      previous = code;
+      const local = decodeEncodedCubeLocalPosition(code);
+      const grid: StarMadeGridPoint3 = [
+        Math.round(local[0] + worldOffset[0] + options.volumeShift[0]),
+        Math.round(local[1] + worldOffset[1] + options.volumeShift[1]),
+        Math.round(local[2] + worldOffset[2] + options.volumeShift[2])
+      ];
+      candidate = nearby.has(`${grid[0]},${grid[1]},${grid[2]}`) ? grid : undefined;
+    }
+    const grid = candidate;
+    if (!grid || options.refine?.(grid) === false) continue;
     const corners = face.vertices.map(([x, y, z]) => [grid[0] + x * .5, grid[1] + y * .5, grid[2] + z * .5] as const);
     sampleFaces.push({grid, normal: face.normal, corners, vertex});
   }

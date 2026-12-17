@@ -100,15 +100,43 @@ export interface StarMadeLightingReport {
   }>;
 }
 
+// Keep compact ship volumes in address order. Sparse scenes, out-of-bounds
+// blockers and fractional positions still use the original coordinate keys.
+class LightGrid<T> {
+  private readonly dense?: (T | undefined)[];
+  private readonly sparse = new Map<number | string,T>();
+  constructor(private readonly size: StarMadeGridPoint3, occupied: number) {
+    const count = size[0] * size[1] * size[2];
+    if (size.every(n => Number.isSafeInteger(n) && n > 0) && count <= Math.min(8_000_000, occupied * 32)) {
+      this.dense = new Array(count);
+    }
+  }
+  private address(x:number,y:number,z:number) {
+    const [sx,sy,sz] = this.size;
+    if (this.dense && (x >>> 0) === x && x < sx && (y >>> 0) === y && y < sy && (z >>> 0) === z && z < sz)
+      return (z * sy + y) * sx + x;
+    return -1;
+  }
+  set([x,y,z]: StarMadeGridPoint3, value:T) {
+    const i = this.address(x,y,z);
+    if (i >= 0) this.dense![i] = value;
+    else this.sparse.set(surfaceLightVoxelKey(x,y,z),value);
+  }
+  get(x:number,y:number,z:number) {
+    const i = this.address(x,y,z);
+    return i >= 0 ? this.dense![i] : this.sparse.get(surfaceLightVoxelKey(x,y,z));
+  }
+}
+
 /** Local lighting on an actual surface. Coordinates use the volume grid's block units. */
 export function createStarMadeSurfaceLightSampler(volume: StarMadeBlockLightVolume, options: StarMadeSurfaceLightOptions = {}) {
   const solids = new Map(volume.solids.filter(solid => solid.active !== false).map(solid => [voxelKey(solid.position), solid]));
-  const obstacles = new Map<number | string, true | SurfaceLightTriangleNode>();
-  for (const [key, solid] of solids) {
+  const obstacles = new LightGrid<true | SurfaceLightTriangleNode>(volume.size,solids.size);
+  for (const solid of solids.values()) {
     if (!isRayBlockingVoxel(solid)) continue;
     const triangles = solid.occlusionTriangles;
-    if (!triangles) obstacles.set(key, true);
-    else if (triangles.length) obstacles.set(key, surfaceLightTriangleTree(triangles));
+    if (!triangles) obstacles.set(solid.position, true);
+    else if (triangles.length) obstacles.set(solid.position, surfaceLightTriangleTree(triangles));
   }
   const sources = volume.sources.filter(source => source.active !== false)
     .map(source => {
@@ -157,7 +185,7 @@ export function createStarMadeSurfaceLightSampler(volume: StarMadeBlockLightVolu
       if (x === source[0] && y === source[1] && z === source[2]) break;
       const boundary = Math.min(tx, ty, tz);
       const exit = Math.min(length, boundary);
-      const obstacle = obstacles.get(surfaceLightVoxelKey(x, y, z));
+      const obstacle = obstacles.get(x, y, z);
       if (exit > entry && obstacle) {
         if (obstacle === true) {
           if (x !== target[0] || y !== target[1] || z !== target[2]) return blocked(x, y, z);
@@ -710,8 +738,8 @@ const RIGHT = 4;
 const LEFT = 5;
 const blockShapeFacesCache = new WeakMap<object, Map<number, readonly StarMadeBlockLightShapeFace[]>>();
 const blockOcclusionTriangles = new WeakMap<readonly StarMadeBlockLightShapeFace[], readonly StarMadeLightOcclusionTriangle[]>();
-const volumeSolidMapCache = new WeakMap<StarMadeBlockLightVolume, Map<number | string, StarMadeBlockLightSolid>>();
-const volumeCellMapCache = new WeakMap<StarMadeBlockLightVolume, Map<number | string, StarMadeBlockLightVolumeCell>>();
+const volumeSolidMapCache = new WeakMap<StarMadeBlockLightVolume, LightGrid<StarMadeBlockLightSolid>>();
+const volumeCellMapCache = new WeakMap<StarMadeBlockLightVolume, LightGrid<StarMadeBlockLightVolumeCell>>();
 
 
 interface StarMadeBlockLightVoxelLookup {
@@ -990,11 +1018,12 @@ export function getStarMadeBlockLightVolumeCell(
   let cellMap = volumeCellMapCache.get(volume);
 
   if (!cellMap) {
-    cellMap = new Map(volume.cells.map((cell) => [voxelKey(cell.position), cell]));
+    cellMap = new LightGrid(volume.size,volume.cells.length);
+    for (const cell of volume.cells) cellMap.set(cell.position,cell);
     volumeCellMapCache.set(volume, cellMap);
   }
 
-  return cellMap.get(voxelKey(position));
+  return cellMap.get(position[0],position[1],position[2]);
 }
 
 /**
@@ -1243,11 +1272,10 @@ export function getStarMadeBlockLightShapeFaceVertexLight(
     // Native SideProcessor iterates the original triangle's three corners.
     // The renderer repeats a corner to store every face as a four-vertex quad;
     // that storage duplicate must not give this neighbor twice the light weight.
-    const visitedVertices = new Set<number | string>();
-    for (const otherVertex of otherFace.vertices) {
-      const vertexKey = voxelKey(otherVertex);
-      if (visitedVertices.has(vertexKey)) continue;
-      visitedVertices.add(vertexKey);
+    const corners = otherFace.vertices;
+    vertexLoop: for (let i=0; i<corners.length; i++) {
+      const otherVertex = corners[i];
+      for (let j=0; j<i; j++) if (samePosition3(corners[j],otherVertex)) continue vertexLoop;
       const relativeOtherVertex = [
         offset[0] * 2 + otherVertex[0],
         offset[1] * 2 + otherVertex[1],
@@ -1924,11 +1952,12 @@ function solidAtInVolume(
   let solidMap = volumeSolidMapCache.get(volume);
 
   if (!solidMap) {
-    solidMap = new Map(volume.solids.map((solid) => [voxelKey(solid.position), solid]));
+    solidMap = new LightGrid(volume.size,volume.solids.length);
+    for (const solid of volume.solids) solidMap.set(solid.position,solid);
     volumeSolidMapCache.set(volume, solidMap);
   }
 
-  return solidMap.get(voxelKey(position));
+  return solidMap.get(position[0],position[1],position[2]);
 }
 
 function isRayBlockingVoxel(voxel: { readonly passable?: boolean; readonly rayPassable?: boolean } | undefined): boolean {
@@ -2444,12 +2473,15 @@ export async function traceNativeVolume(options:StarMadeBlockLightVolumeOptions,
     }
   }
   const origins=Uint32Array.from(open,address);
+  // Inner faces require directional filtering. Reuse the dense voxel lookup
+  // across all their rays instead of hashing each individual step.
+  const dense = denseVoxelGrid(options.size,lookup);
   const actual=await traceRays({size:options.size,voxels,offsets,origins,shapes:new Uint32Array(table)},backend,(start,hits)=>{
     for(let i=0;i<hits.length;i+=128){
       const p=open[start+i/128];
       // Filtered emitters can allow the first step through a solid.
       const masks=getInnerLightFilterForCell(p,lookup)?undefined:hits.subarray(i,i+128);
-      cells.push(lightCell(p,gatherLightForAirBlock(p,options.size,lookup,sample,undefined,masks)));
+      cells.push(lightCell(p,gatherLightForAirBlock(p,options.size,lookup,sample,dense,masks)));
     }
   });
   return {volume,backend:actual};
