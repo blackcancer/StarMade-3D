@@ -12,7 +12,7 @@ try {
   const packed = JSON.parse(run(npm, ['pack', '--ignore-scripts', '--json', '--pack-destination', work], root))[0];
   assert.equal(packed.name, 'starmade-3d'); assert.equal(packed.version, JSON.parse(readFileSync(join(root,'package.json'),'utf8')).version);
   for (const f of packed.files) assert(!/(^|\/)(node_modules|tests|samples|artifacts|\.git|audit-|validation)/.test(f.path), f.path);
-  for (const name of ['docs/inspection-performance.md', 'docs/v1.5.0-validation.md', 'docs/v1.4.2-validation.md', 'docs/v1.4.1-validation.md', 'docs/v1.4.0-validation.md', 'docs/viewer.md', 'docs/assets.md', 'docs/api-stability.md', 'docs/inspection-api.md', 'docs/display-module.md', 'docs/blueprint-lod.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md']) assert(packed.files.some(f => f.path === name), `Missing ${name}`);
+  for (const name of ['docs/inspection-performance.md', 'docs/v1.6.0-validation.md', 'docs/native-light-webgpu.md', 'docs/v1.5.0-validation.md', 'docs/v1.4.2-validation.md', 'docs/v1.4.1-validation.md', 'docs/v1.4.0-validation.md', 'docs/viewer.md', 'docs/assets.md', 'docs/api-stability.md', 'docs/inspection-api.md', 'docs/display-module.md', 'docs/blueprint-lod.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'CHANGELOG.md']) assert(packed.files.some(f => f.path === name), `Missing ${name}`);
   writeFileSync(join(work, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
   run(npm, ['install', '--ignore-scripts', '--no-audit', '--no-fund', join(work, packed.filename), 'three@0.164.1', '@types/three@0.164.1']);
   const consumer = `import assert from 'node:assert/strict';

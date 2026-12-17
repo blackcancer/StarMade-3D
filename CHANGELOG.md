@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.0 — 2026-12-17
+
+- Add WebGPU local light tracing with CPU fallback and an optional render-only worker transfer.
+- Reuse segment geometry and accelerate atlas generation, volume tracing and vertex lighting. See the [benchmark](docs/native-light-webgpu.md).
+- Preserve inspection data through structured cloning while deferring derived arrays until access.
+
 ## 1.5.0 — 2026-12-16
 
 - Overlap streaming, lighting and display preparation with 4K atlas decoding. Share concurrent catalogue reads, index light sources and compute fallback vertex lighting on demand. See the [five-run cold load comparison](docs/inspection-performance.md#repeated-cold-browser-loads).
