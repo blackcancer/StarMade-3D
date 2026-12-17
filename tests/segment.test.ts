@@ -595,3 +595,22 @@ interface BlockEntry {
   readonly orientation?: number;
   readonly active?: boolean;
 }
+
+it('reuses repeated visible faces without sharing placement, winding or light',()=>{
+  const blocks:SegmentBlockDataLike[]=[];
+  for(const x of [1,4,9,15]) blocks[segmentBlockIndex(x,4,5)]={type:1,hp:100,orientation:2,active:true};
+  const segment={x:-32,y:64,z:32,blocks};
+  const blockDefinitions=new Map([[1,armorBlock]]);
+  const combined=createStarMadeEncodedSegmentGeometryBatches({segment,blockDefinitions}).opaque;
+  const expected:number[]=[];
+  for(const x of [1,4,9,15]){
+    const index=segmentBlockIndex(x,4,5);
+    const single:SegmentBlockDataLike[]=[];
+    single[index]=blocks[index];
+    const geo=createStarMadeEncodedSegmentGeometry({segment:{...segment,blocks:single},blockDefinitions});
+    expected.push(...geo.getAttribute('position').array);
+  }
+  expect([...combined.getAttribute('position').array]).toEqual(expected);
+  expect(combined.index!.array.length).toBe(144);
+  expect(combined.getAttribute('ivert').getX(24)%65536).toBe(segmentBlockIndex(4,4,5));
+});

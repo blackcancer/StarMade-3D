@@ -1,5 +1,6 @@
 import type { BufferGeometry } from "three";
 import {
+  type StarMadeEncodedGeometryBuffers,
   appendStarMadeEncodedCubeGeometryData,
   createStarMadeEncodedGeometryBuffers,
   createStarMadeEncodedGeometryFromBuffers,
@@ -170,6 +171,27 @@ interface SegmentGeometryBuildTarget {
   blockCount: number;
 }
 
+// A segment has a fixed origin and atlas. Cache only the faces actually
+// requested, so an invalid texture on a hidden face is never evaluated.
+function placeTemplate(out:StarMadeEncodedGeometryBuffers, template:StarMadeEncodedGeometryBuffers,
+  context:SegmentBlockContext) {
+  const start=out.positions.length/3;
+  for(let i=0;i<template.positions.length;i+=3){
+    out.positions.push(template.positions[i]+context.x-16,template.positions[i+1]+context.y-16,
+      template.positions[i+2]+context.z-16);
+  }
+  out.normals.push(...template.normals);
+  out.uvs.push(...template.uvs);
+  const words=template.starMadeVertices;
+  for(let i=0;i<words.length;i+=4){
+    out.starMadeVertices.push(words[i]-segmentBlockIndex(16,16,16)+context.index,words[i+1],words[i+2],words[i+3]);
+  }
+  for(const index of template.indices)out.indices.push(start+index);
+  out.faceSourceSides.push(...template.faceSourceSides);
+  out.faceDrawBuckets.push(...template.faceDrawBuckets);
+  out.shapeFaces.push(...template.shapeFaces);
+}
+
 function appendStarMadeEncodedSegmentGeometryToTargets(
   options: Omit<StarMadeEncodedSegmentGeometryOptions, "pass"> & { readonly pass?: StarMadeSegmentGeometryPass },
   targets: readonly SegmentGeometryBuildTarget[]
@@ -184,6 +206,7 @@ function appendStarMadeEncodedSegmentGeometryToTargets(
   const resolveSegment = createSegmentResolver(options.neighborSegments);
   const maxBlocks = Math.min(segment.blocks.length, STARMADE_SEGMENT_BLOCK_COUNT);
   const chunkPosition = encodeSegmentPosition(segment);
+  const templates = new Map<BlockDefinition | undefined, Map<string,StarMadeEncodedGeometryBuffers>>();
   let culledBlockCount = 0;
   let lodHiddenBlockCount = 0;
 
@@ -228,22 +251,36 @@ function appendStarMadeEncodedSegmentGeometryToTargets(
         continue;
       }
 
-      appendStarMadeEncodedCubeGeometryData(target.buffers, {
-        starMadeAtlasLayout: options.starMadeAtlasLayout,
-        block: renderPlan.blockDefinition,
-        cubePosition: [position.x, position.y, position.z],
-        chunkPosition,
-        light: resolveBlockValue(options.light, context, defaultSegmentLight),
-        occlusion: resolveBlockValue(options.occlusion, context, 31),
-        overlay: resolveBlockValue(options.overlay, context, starMadeResourceOverlay(blockDefinition, block.orientation)),
-        orientation: renderPlan.orientation,
-        slab: renderPlan.slab,
-        onlyInBuildMode: renderPlan.onlyInBuildMode,
-        textureTypeOffset: renderPlan.textureTypeOffset,
-        active: block.active,
-        hitPoints: starMadeHitPointsCodeFromByteHp(block.hp),
-        visibleSides
-      });
+      const light=resolveBlockValue(options.light, context, defaultSegmentLight);
+      const occlusion=resolveBlockValue(options.occlusion, context, 31);
+      const overlay=resolveBlockValue(options.overlay, context, starMadeResourceOverlay(blockDefinition, block.orientation));
+      const hitPoints=starMadeHitPointsCodeFromByteHp(block.hp);
+      let group=templates.get(renderPlan.blockDefinition);
+      if(!group)templates.set(renderPlan.blockDefinition,group=new Map());
+      let sides=0;
+      for(let side=0;side<visibleSides.length;side++)if(visibleSides[side])sides|=1<<side;
+      const key=[renderPlan.orientation,renderPlan.slab,renderPlan.onlyInBuildMode,renderPlan.textureTypeOffset,
+        block.active,hitPoints,light,occlusion,overlay,sides].join('|');
+      let template=group.get(key);
+      if(!template){
+        template=createStarMadeEncodedGeometryBuffers();
+        appendStarMadeEncodedCubeGeometryData(template, {
+          starMadeAtlasLayout: options.starMadeAtlasLayout,
+          block: renderPlan.blockDefinition,
+          cubePosition: [16,16,16],
+          chunkPosition,
+          light, occlusion, overlay,
+          orientation: renderPlan.orientation,
+          slab: renderPlan.slab,
+          onlyInBuildMode: renderPlan.onlyInBuildMode,
+          textureTypeOffset: renderPlan.textureTypeOffset,
+          active: block.active,
+          hitPoints,
+          visibleSides
+        });
+        group.set(key,template);
+      }
+      placeTemplate(target.buffers,template,context);
       target.blockCount++;
     }
   }

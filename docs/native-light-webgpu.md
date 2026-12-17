@@ -37,3 +37,24 @@ Piratestation Beta on Chromium with CPU lighting and SwiftShader display, cold r
 | Full bake | 62079.5 / 63347.2 | 57929.8 / 57671.3 | 7.8% |
 
 Node 24.24.0 passed 875 tests in 49 files. The per-module coverage gate passed at 100% lines, branches and functions.
+
+## Geometry and light volume, 2026-12-17
+
+The segment builder reuses templates within a segment for identical definitions, render parameters and visible faces. Placement adjusts the vertex positions, packed local block indices and triangle indices. Compact volumes mark six-connected candidates in Y/Z/X order. Sparse volumes retain the sorted neighbor search. The CPU and WGSL tracers now encode first-step transmission in bits 16 through 21 of the origin voxel, counting an emitter before skipping that obstruction. Ordered CPU reduction preserves precision. Inspection arrays are enumerable and materialized when accessed or cloned.
+
+Piratestation Beta on the same local Chromium host, two uncached CPU runs per revision with precise heap reporting enabled. The baseline was ea4f81e. Times exclude download, hashing, forced garbage collection and display. The input, all 4545 buffers and final 400 × 400 pixels matched the hashes above.
+
+| Stage | Baseline ms | Updated ms | Mean time saved |
+| --- | ---: | ---: | ---: |
+| Scene preparation | 797.4 / 872.4 | 990.6 / 841.3 | −9.7% |
+| Volume computation | 36606.3 / 38115.0 | 13692.4 / 13740.6 | 63.3% |
+| Segment geometry | 5606.3 / 5750.1 | 2562.2 / 2613.0 | 54.4% |
+| Face atlases | 355.1 / 352.2 | 406.9 / 392.9 | −13.1% |
+| Vertex lighting | 12162.2 / 12560.6 | 11850.5 / 12066.4 | 3.3% |
+| Full bake | 58092.7 / 60353.4 | 31874.5 / 32128.4 | 46.0% |
+
+Mean JavaScript heap immediately after the bake rose from 1171 to 1373 MiB. After forced collection with the complete inspection volume still live, it fell from 933 to 836 MiB. These snapshots do not measure peak RSS or server memory. The benchmark includes full inspection data. DynMap requests renderOnly in its worker.
+
+Node 24.24.0 passed 879 tests across 49 files. All runtime modules passed the 100% line, branch and function gates.
+
+A separate WebGPU check under SwiftShader took 31.71 s with the same buffer and pixel hashes. Hardware GPU performance remains unmeasured for this revision.

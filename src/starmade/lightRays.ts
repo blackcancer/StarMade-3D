@@ -21,6 +21,7 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>){
   let cell = cells[id.x >> 7u];
   let ray = id.x & 127u;
   let p = vec3<i32>(i32(cell % dims.x),i32(cell / dims.x % dims.y),i32(cell / (dims.x*dims.y)));
+  let through = (grid[cell] & u32(steps[2816u+ray/4u][ray%4u])) != 0u;
   var hits = 0u;
   for(var d=0u;d<22u;d++){
     let delta=steps[ray*22u+d];
@@ -29,7 +30,8 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>){
     if(v==0u){continue;}
     let bit=1u<<d;
     if((v&0x80000000u)!=0u){hits|=bit;}
-    if((shapes[(v&0x7fffffffu)*128u+ray]&bit)!=0u){
+    if(d==0u && through){continue;}
+    if((shapes[(v&0xffffu)*128u+ray]&bit)!=0u){
       hits|=0x80000000u;
       break;
     }
@@ -43,13 +45,15 @@ export function cpuRays({size:[sx,sy,sz],voxels,shapes,offsets,origins}:RayGrid,
   for(let i=0;i<count;i++){
     const cell=origins[start+i], x=cell%sx,y=Math.floor(cell/sx)%sy,z=Math.floor(cell/(sx*sy));
     for(let r=0;r<128;r++){
+      const pass=voxels[cell]&offsets[11264+r];
       let hits=0;
       for(let d=0,j=r*88;d<22;d++,j+=4){
         if(((x+offsets[j])>>>0)>=sx||((y+offsets[j+1])>>>0)>=sy||((z+offsets[j+2])>>>0)>=sz)break;
         const v=voxels[cell+offsets[j+3]];
         if(!v)continue;
         if(v>>>31)hits|=1<<d;
-        if(shapes[(v&0x7fffffff)*128+r]&(1<<d)){hits|=0x80000000;break;}
+        if(d===0 && pass)continue;
+        if(shapes[(v&0xffff)*128+r]&(1<<d)){hits|=0x80000000;break;}
       }
       out[i*128+r]=hits;
     }
